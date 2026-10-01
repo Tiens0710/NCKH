@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 import folium
 import leafmap.foliumap as leafmap
 from supabase import Client, create_client
@@ -23,7 +24,7 @@ st.set_page_config(
 )
 
 MAX_UPLOAD_BYTES = 48 * 1024 * 1024
-NAVIGATION_ITEMS = ["Tổng quan", "Camera", "Video", "Tìm người", "Kết quả"]
+NAVIGATION_ITEMS = ["Tổng quan", "Kết quả demo", "Video", "Camera", "Tìm người"]
 DEMO_VIDEO_PRESETS = {
     "people-detection.mp4 · Người đi bộ": {
         "key": "people-detection",
@@ -116,37 +117,32 @@ def demo_map() -> leafmap.Map:
 
 def render_demo_results() -> None:
     """Render the optional UI-only Re-ID route demonstration."""
-    st.subheader("Kết quả demo · DEMO-PERSON-001")
+    st.subheader("Hành trình mẫu · DEMO-PERSON-001")
     st.warning(
-        "Đây là kết quả mô phỏng để trình bày luồng sản phẩm. "
-        "Chưa phải kết quả nhận dạng từ AI và không được ghi vào database."
+        "Đây là dữ liệu mô phỏng để xem giao diện. Chưa phải kết quả AI, "
+        "không được lưu vào database và không đại diện cho người thật."
     )
 
     metrics = st.columns(4)
-    metrics[0].metric("Độ tương đồng", "92%")
-    metrics[1].metric("Camera đi qua", len(DEMO_ROUTE))
-    metrics[2].metric("Thời lượng", "03:17")
-    metrics[3].metric("Trạng thái", "Demo")
+    metrics[0].metric("Độ tương đồng minh họa", "92%")
+    metrics[1].metric("Camera mô phỏng", 2)
+    metrics[2].metric("Mốc nội suy", 2)
+    metrics[3].metric("Thời lượng", "03:17")
 
-    st.markdown("**Ảnh truy vấn mô phỏng:** người mặc áo xanh — mã `DEMO-PERSON-001`")
-    st.markdown("**Hành trình trong khuôn viên Đại học Cần Thơ (Campus II)**")
-    st.caption(
-        "Lớp nền vệ tinh và tuyến màu đỏ là dữ liệu minh họa. "
-        "Hai marker xanh lá/đỏ là CAM-DEMO-01 và CAM-DEMO-02; hai marker xanh dương "
-        "là mốc nội suy, không phải camera thật."
-    )
-    demo_map().to_streamlit(height=620, add_layer_control=True)
+    map_column, route_column = st.columns([1.65, 1], gap="large")
+    with map_column:
+        st.markdown("#### Đường đi trên bản đồ vệ tinh")
+        st.caption("Bấm vào marker trên bản đồ để xem camera, khu vực và thời gian.")
+        demo_map().to_streamlit(height=540, add_layer_control=True)
 
-    trajectory_display = [
-        {
-            "Thứ tự": item["sequence"],
-            "Camera": item["camera"],
-            "Khu vực": item["area"],
-            "Thời gian": item["time"],
-        }
-        for item in DEMO_ROUTE
-    ]
-    st.dataframe(trajectory_display, use_container_width=True, hide_index=True)
+    with route_column:
+        st.markdown("#### Các mốc di chuyển")
+        st.caption("Hai camera mẫu và hai điểm nội suy minh họa.")
+        for point in DEMO_ROUTE:
+            kind = "Camera mẫu" if point["camera"].startswith("CAM-") else "Mốc nội suy"
+            with st.container(border=True):
+                st.markdown(f"**{point['sequence']}. {point['camera']}** · {point['time']}")
+                st.caption(f"{point['area']} · {kind}")
 
 
 def _camera_details(video: dict[str, Any]) -> dict[str, Any]:
@@ -161,6 +157,147 @@ def _download_storage_object(client: Client, bucket: str, path: str) -> bytes:
     """Download a private Storage object through the server-side Supabase key."""
     content = client.storage.from_(bucket).download(path)
     return content if isinstance(content, bytes) else bytes(content)
+
+
+def _create_signed_storage_url(client: Client, bucket: str, path: str) -> str:
+    """Create a short-lived URL so the browser can stream a private video."""
+    response = client.storage.from_(bucket).create_signed_url(path, 900)
+    if isinstance(response, dict):
+        url = response.get("signedURL") or response.get("signedUrl")
+        if not url and isinstance(response.get("data"), dict):
+            url = response["data"].get("signedURL") or response["data"].get("signedUrl")
+    else:
+        url = getattr(response, "signedURL", None) or getattr(response, "signedUrl", None)
+    if not url:
+        raise RuntimeError("Supabase không trả về signed URL cho video.")
+    return str(url)
+
+
+def _build_bbox_video_html(
+    video_url: str,
+    detection_payload: dict[str, Any],
+    width: int,
+    height: int,
+) -> str:
+    """Build a small browser player that overlays sampled RetinaNet boxes."""
+    safe_url = json.dumps(video_url).replace("<", "\\u003c")
+    safe_payload = json.dumps(detection_payload, ensure_ascii=False, separators=(",", ":"))
+    safe_payload = safe_payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    aspect_width = max(1, int(width))
+    aspect_height = max(1, int(height))
+    template = r"""<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #17232a; font: 14px/1.45 system-ui, sans-serif; }
+    .player { position: relative; width: 100%; aspect-ratio: __WIDTH__ / __HEIGHT__; overflow: hidden; background: #101418; border-radius: 8px; }
+    video, canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    video { display: block; object-fit: fill; }
+    canvas { pointer-events: none; }
+    .status { min-height: 1.5em; margin: 8px 2px 0; color: #52616b; }
+  </style>
+</head>
+<body>
+  <div id="player" class="player">
+    <video id="video" controls playsinline preload="metadata" aria-label="Video đã phủ bounding box"></video>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+  </div>
+  <p id="status" class="status" role="status" aria-live="polite">Đang tải video…</p>
+  <script>
+    const VIDEO_URL = __VIDEO_URL__;
+    const RESULT = __RESULT__;
+    const video = document.getElementById("video");
+    const player = document.getElementById("player");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d");
+    const status = document.getElementById("status");
+    const frames = Array.isArray(RESULT.frames) ? RESULT.frames : [];
+
+    function frameAt(time) {
+      let low = 0, high = frames.length - 1, best = -1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        const sampleTime = Number(frames[middle].time_seconds ?? 0);
+        if (sampleTime <= time + 0.025) { best = middle; low = middle + 1; }
+        else { high = middle - 1; }
+      }
+      return best < 0 ? null : frames[best];
+    }
+
+    function drawBoxes() {
+      if (!video.videoWidth || !canvas.width) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const lastSample = frames.length ? Number(frames[frames.length - 1].time_seconds ?? 0) : 0;
+      if (RESULT.truncated && video.currentTime > lastSample + Number(RESULT.sample_seconds || 0.5)) {
+        status.textContent = "Đoạn này chưa được AI quét vì đã chạm giới hạn frame.";
+        return;
+      }
+      const sample = frameAt(video.currentTime);
+      if (!sample) {
+        status.textContent = "Chưa tới frame đầu tiên được RetinaNet phân tích.";
+        return;
+      }
+      const boxes = Array.isArray(sample.detections) ? sample.detections : [];
+      const sx = canvas.width / Number(RESULT.width || video.videoWidth);
+      const sy = canvas.height / Number(RESULT.height || video.videoHeight);
+      const lineWidth = Math.max(3, canvas.width / 480);
+      const fontSize = Math.max(18, canvas.width / 75);
+      ctx.lineWidth = lineWidth;
+      ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+      for (const detection of boxes) {
+        const box = detection.xyxy;
+        if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) continue;
+        const x1 = box[0] * sx, y1 = box[1] * sy;
+        const x2 = box[2] * sx, y2 = box[3] * sy;
+        const boxWidth = x2 - x1, boxHeight = y2 - y1;
+        if (boxWidth <= 0 || boxHeight <= 0) continue;
+        ctx.strokeStyle = "#ff5a24";
+        ctx.strokeRect(x1, y1, boxWidth, boxHeight);
+        const label = `Người · ${(Number(detection.score || 0) * 100).toFixed(1)}%`;
+        const labelHeight = fontSize * 1.55;
+        const labelWidth = ctx.measureText(label).width + fontSize;
+        const labelY = Math.max(0, y1 - labelHeight);
+        ctx.fillStyle = "#ff5a24";
+        ctx.fillRect(x1, labelY, labelWidth, labelHeight);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, x1 + fontSize / 2, labelY + fontSize * 1.12);
+      }
+      const sampleTime = Number(sample.time_seconds ?? 0).toFixed(2);
+      status.textContent = boxes.length
+        ? `Frame AI gần nhất: ${sampleTime}s · ${boxes.length} bounding box.`
+        : `Frame AI gần nhất: ${sampleTime}s · không phát hiện người.`;
+    }
+
+    function startDrawing() {
+      drawBoxes();
+      if (!video.paused && !video.ended) requestAnimationFrame(startDrawing);
+    }
+
+    video.addEventListener("loadedmetadata", () => {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      player.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+      drawBoxes();
+    });
+    video.addEventListener("timeupdate", drawBoxes);
+    video.addEventListener("seeked", drawBoxes);
+    video.addEventListener("play", startDrawing);
+    video.addEventListener("error", () => {
+      status.textContent = "Không tải được video. Hãy tải lại trang kết quả rồi thử lại.";
+    });
+    video.src = VIDEO_URL;
+  </script>
+</body>
+</html>"""
+    return (
+        template.replace("__WIDTH__", str(aspect_width))
+        .replace("__HEIGHT__", str(aspect_height))
+        .replace("__VIDEO_URL__", safe_url)
+        .replace("__RESULT__", safe_payload)
+    )
 
 
 def render_live_detection_results(client: Client) -> None:
@@ -195,9 +332,23 @@ def render_live_detection_results(client: Client) -> None:
             processed_videos.append(video)
 
     if not processed_videos:
-        st.info(
-            "Chưa có video RetinaNet hoàn tất. Hãy thêm video mẫu, chạy Kaggle Worker "
-            "rồi tải lại trang này."
+        st.info("Chưa có kết quả RetinaNet hoàn tất. Video mẫu không tự chạy AI sau khi được thêm vào hàng đợi.")
+        st.markdown(
+            "1. Mở **Video** và gửi video mẫu vào hàng đợi.  \n"
+            "2. Mở Kaggle Worker, chạy notebook đến khi video có trạng thái `completed`.  \n"
+            "3. Quay lại đây và tải lại trang để xem kết quả."
+        )
+        action_columns = st.columns(2)
+        action_columns[0].button(
+            "Mở trang Video",
+            use_container_width=True,
+            on_click=navigate_to,
+            args=("Video",),
+        )
+        action_columns[1].link_button(
+            "Mở Kaggle Worker",
+            "https://www.kaggle.com/code/tiens0710/nckh-retinanet-worker",
+            use_container_width=True,
         )
         return
 
@@ -236,8 +387,57 @@ def render_live_detection_results(client: Client) -> None:
         "Một khung bao là một người được phát hiện trong một frame; "
         "không phải số người duy nhất. RetinaNet hiện phát hiện người, chưa thực hiện Re-ID hoặc định vị GPS."
     )
+    if detection.get("truncated"):
+        last_time = detection.get("last_sample_time_seconds", "?")
+        duration = detection.get("video_duration_seconds")
+        duration_text = f" / {duration} giây" if duration is not None else ""
+        st.warning(
+            f"AI mới quét đến khoảng {last_time} giây{duration_text} của video. "
+            "Phần còn lại chưa được phân tích vì đạt giới hạn frame trong notebook."
+        )
 
-    with st.expander("Video đầu vào", expanded=True):
+    detection_payload: dict[str, Any] | None = None
+    try:
+        detection_bytes = _download_storage_object(
+            client,
+            "raw-detections",
+            detection["storage_path"],
+        )
+        detection_payload = json.loads(detection_bytes.decode("utf-8"))
+    except Exception as exc:
+        st.warning(f"Không đọc được JSON RetinaNet: {exc}")
+
+    with st.expander("Video có bounding box", expanded=True):
+        if detection_payload:
+            try:
+                signed_video_url = _create_signed_storage_url(
+                    client,
+                    "raw-videos",
+                    video["storage_path"],
+                )
+                video_width = int(video.get("width") or detection_payload.get("width") or 16)
+                video_height = int(video.get("height") or detection_payload.get("height") or 9)
+                components.html(
+                    _build_bbox_video_html(
+                        signed_video_url,
+                        detection_payload,
+                        video_width,
+                        video_height,
+                    ),
+                    height=860,
+                    scrolling=False,
+                )
+                st.caption(
+                    "Khung màu cam là kết quả RetinaNet tại frame được lấy mẫu. "
+                    f"Mô hình lấy mẫu khoảng mỗi {detection.get('sample_seconds', 0.5)} giây; khung được giữ đến lần lấy mẫu kế tiếp, "
+                    "không phải tracking liên tục."
+                )
+            except Exception as exc:
+                st.warning(f"Không tạo được video có bounding box: {exc}")
+        else:
+            st.info("Chưa tải được dữ liệu detection để phủ bounding box lên video.")
+
+    with st.expander("Video gốc", expanded=False):
         try:
             video_bytes = _download_storage_object(client, "raw-videos", video["storage_path"])
             st.video(
@@ -247,18 +447,7 @@ def render_live_detection_results(client: Client) -> None:
         except Exception as exc:
             st.warning(f"Không phát được video gốc từ Storage: {exc}")
 
-    detection_payload: dict[str, Any] | None = None
     with st.expander("Bounding box theo từng frame", expanded=True):
-        try:
-            detection_bytes = _download_storage_object(
-                client,
-                "raw-detections",
-                detection["storage_path"],
-            )
-            detection_payload = json.loads(detection_bytes.decode("utf-8"))
-        except Exception as exc:
-            st.warning(f"Không đọc được JSON RetinaNet: {exc}")
-
         if detection_payload:
             rows: list[dict[str, Any]] = []
             for frame in detection_payload.get("frames", []):
@@ -338,9 +527,19 @@ def safe_filename(name: str | None, fallback: str) -> str:
     return cleaned[:180] or fallback
 
 
-def navigate_to(page: str) -> None:
+def navigate_to(page: str, results_mode: str = "Demo xem ngay") -> None:
     """Set the sidebar destination from a quick-action button."""
+    if page == "Kết quả":
+        page = "Kết quả demo"
+    if page == "Kết quả demo":
+        st.session_state["results_mode"] = results_mode
     st.session_state.navigation = page
+
+
+def reset_demo_view_from_sidebar() -> None:
+    """Make the demo route the predictable default when selected in navigation."""
+    if st.session_state.get("navigation") == "Kết quả demo":
+        st.session_state["results_mode"] = "Demo xem ngay"
 
 
 def apply_ui_theme() -> None:
@@ -393,60 +592,87 @@ def download_demo_video(url: str) -> bytes:
 
 
 def dashboard(client: Client) -> None:
-    st.header("Tổng quan")
-    st.caption("Trang chính · Theo dõi nhanh tình trạng dữ liệu và chọn bước tiếp theo")
+    st.header("Bắt đầu trải nghiệm")
+    st.caption("Xem kết quả mẫu ngay, hoặc chạy video qua RetinaNet nếu bạn muốn thử AI.")
     table_names = ["cameras", "videos", "tracklets", "search_queries"]
     labels = ["Camera", "Video", "Tracklet", "Truy vấn"]
     counts: dict[str, int | str] = {}
-    columns = st.columns(4)
-    for column, table, label in zip(columns, table_names, labels, strict=True):
+    for table, label in zip(table_names, labels, strict=True):
         try:
             response = client.table(table).select("id", count="exact").limit(1).execute()
             count = response.count if response.count is not None else 0
         except Exception:
             count = "—"
         counts[label] = count
-        column.metric(label, count)
 
-    st.info(
-        "Database và Storage đã kết nối. Nếu bạn chỉ muốn xem bản trình diễn, "
-        "chọn **Kết quả** ở thanh bên hoặc bấm nút bên dưới."
-    )
-
-    st.subheader("Bắt đầu nhanh")
-    st.caption("Đi theo 4 bước dưới đây khi bạn muốn thử luồng dữ liệu mới.")
-    quick_steps = [
-        ("1", "Camera", "Khai báo vị trí camera", "Mở Camera"),
-        ("2", "Video", "Tải video gắn với camera", "Mở Video"),
-        ("3", "Tìm người", "Tải ảnh để tạo truy vấn", "Tạo truy vấn"),
-        ("4", "Kết quả", "Xem kết quả và hành trình", "Xem kết quả"),
-    ]
-    quick_columns = st.columns(4)
-    for column, (step, title, description, button_label) in zip(
-        quick_columns, quick_steps, strict=True
-    ):
-        with column:
-            st.markdown(f"**Bước {step} · {title}**")
-            st.caption(description)
+    with st.container(border=True):
+        demo_column, note_column = st.columns([1.6, 1], gap="large")
+        with demo_column:
+            st.subheader("Xem demo có sẵn")
+            st.write(
+                "Mở bản đồ vệ tinh và xem một hành trình mẫu qua bốn mốc. "
+                "Không cần tải video, khai báo camera hay chờ AI xử lý."
+            )
             st.button(
-                button_label,
-                key=f"quick_{title}",
-                use_container_width=True,
+                "Xem kết quả demo ngay",
+                type="primary",
                 on_click=navigate_to,
-                args=(title,),
+                args=("Kết quả demo", "Demo xem ngay"),
+                key="open_demo_results",
+            )
+        with note_column:
+            st.info(
+                "Demo chỉ để xem cách trình bày kết quả. Tuyến đường và độ tương đồng "
+                "92% là số liệu minh họa, không phải kết quả AI thật."
             )
 
-    st.subheader("Trạng thái hiện tại")
-    st.caption(
-        f"Đã có {counts['Camera']} camera, {counts['Video']} video và "
-        f"{counts['Truy vấn']} truy vấn. Tracklet chỉ xuất hiện sau khi AI Worker xử lý."
+    st.subheader("Muốn thử video bằng AI?")
+    st.caption("Video mẫu được lưu trước; RetinaNet chỉ xử lý sau khi bạn chạy notebook Kaggle.")
+    first, second, third = st.columns(3, gap="medium")
+    with first:
+        with st.container(border=True):
+            st.markdown("**1 · Thêm video**")
+            st.caption("Chọn video mẫu có sẵn hoặc tải tệp của bạn.")
+            st.button(
+                "Mở trang Video",
+                use_container_width=True,
+                on_click=navigate_to,
+                args=("Video",),
+            )
+    with second:
+        with st.container(border=True):
+            st.markdown("**2 · Chạy RetinaNet**")
+            st.caption("Mở Kaggle Worker và chạy notebook để xử lý video đang chờ.")
+            st.link_button(
+                "Mở Kaggle Worker",
+                "https://www.kaggle.com/code/tiens0710/nckh-retinanet-worker",
+                use_container_width=True,
+            )
+    with third:
+        with st.container(border=True):
+            st.markdown("**3 · Xem kết quả AI**")
+            st.caption("Kết quả chỉ xuất hiện sau khi Worker hoàn tất.")
+            st.button(
+                "Mở kết quả AI",
+                use_container_width=True,
+                on_click=navigate_to,
+                args=("Kết quả demo", "Kết quả AI"),
+            )
+
+    st.warning(
+        "Hiện Worker mới phát hiện người bằng RetinaNet. Tìm kiếm Re-ID xuyên camera "
+        "và nhận dạng danh tính thật chưa được triển khai."
     )
+    with st.expander("Số liệu đang lưu trên Supabase"):
+        metric_columns = st.columns(4)
+        for column, label in zip(metric_columns, labels, strict=True):
+            column.metric(label, counts[label])
 
 
 def camera_page(client: Client) -> None:
     st.header("Camera")
-    st.caption("Bước 1 / 4 · Khai báo các điểm quan sát trong khuôn viên")
-    st.info("Tạo camera trước. Mỗi video sau đó sẽ được gắn với một camera cụ thể.")
+    st.caption("Chỉ cần khai báo camera nếu bạn muốn gắn video thật với đúng khu vực.")
+    st.info("Bạn có thể bỏ qua trang này nếu chỉ muốn xem kết quả demo có sẵn.")
     with st.expander("Thêm camera", expanded=False):
         with st.form("camera_form", clear_on_submit=True):
             name = st.text_input("Tên camera *")
@@ -499,12 +725,25 @@ def camera_page(client: Client) -> None:
 
 def video_page(client: Client) -> None:
     st.header("Video")
-    st.caption("Bước 2 / 4 · Tải video và gắn vào camera")
+    st.caption("Thêm video mẫu hoặc video của bạn để đưa vào hàng đợi RetinaNet.")
     if notice := st.session_state.pop("demo_video_notice", None):
-        st.success(notice)
+        st.success(f"Video mẫu đã được lưu vào Supabase. Mã video: {notice}")
+        st.info("Bước tiếp theo: chạy Kaggle Worker, rồi mở **Kết quả demo → Kết quả AI** để xem kết quả.")
+        next_columns = st.columns(2)
+        next_columns[0].link_button(
+            "Mở Kaggle Worker",
+            "https://www.kaggle.com/code/tiens0710/nckh-retinanet-worker",
+            use_container_width=True,
+        )
+        next_columns[1].button(
+            "Đã chạy xong · xem kết quả AI",
+            use_container_width=True,
+            on_click=navigate_to,
+            args=("Kết quả demo", "Kết quả AI"),
+        )
     st.info(
-        "Bạn có thể chọn video mẫu có sẵn để xem ngay hoặc đưa thẳng vào hàng chờ AI; "
-        "video cá nhân vẫn tải bằng biểu mẫu bên dưới."
+        "Chỉ muốn xem giao diện? Chọn **Kết quả demo** ở thanh bên. "
+        "Nút gửi video mẫu bên dưới chỉ lưu video vào hàng đợi; nó không tự chạy AI."
     )
     try:
         cameras = (
@@ -527,7 +766,7 @@ def video_page(client: Client) -> None:
             for item in cameras
         }
 
-        st.subheader("Video mẫu có sẵn")
+        st.subheader("Dùng video mẫu")
         preset_label = st.selectbox(
             "Chọn video mẫu",
             list(DEMO_VIDEO_PRESETS),
@@ -535,10 +774,7 @@ def video_page(client: Client) -> None:
         )
         preset = DEMO_VIDEO_PRESETS[preset_label]
         st.caption(preset["description"])
-        st.caption(
-            "Nút bên dưới sẽ lưu video vào Supabase với trạng thái **pending**. "
-            "Sau đó cần chạy Kaggle Worker để RetinaNet chuyển sang **completed**."
-        )
+        st.caption("Video mẫu công khai có người đi bộ. Xem trước tại đây, hoặc gửi sang Kaggle Worker để RetinaNet xử lý.")
         autoplay = st.checkbox(
             "Tự động phát video mẫu (đã tắt tiếng)",
             value=True,
@@ -557,7 +793,7 @@ def video_page(client: Client) -> None:
             key="demo_video_camera",
         )
         if st.button(
-            "Thêm video mẫu vào hàng chờ AI",
+            "Gửi video mẫu vào hàng chờ (chưa chạy AI)",
             type="primary",
             use_container_width=True,
             key="use_demo_video",
@@ -599,18 +835,14 @@ def video_page(client: Client) -> None:
                         client.storage.from_("raw-videos").remove([storage_path])
                         raise
                     inserted_row = (inserted.data or [{}])[0]
-                st.session_state["demo_video_notice"] = (
-                    "Đã thêm video mẫu vào hàng chờ AI với trạng thái pending. "
-                    "Mở Kaggle Worker và chạy notebook để RetinaNet xử lý. "
-                    f"Mã video: {inserted_row.get('id', 'không xác định')}"
-                )
+                st.session_state["demo_video_notice"] = inserted_row.get("id", "không xác định")
                 st.rerun()
             except Exception as exc:
                 st.error(f"Không thể thêm video mẫu: {exc}")
 
         st.divider()
-        st.subheader("Tải video của bạn")
-        st.caption("Chọn camera, thời gian bắt đầu, chọn file rồi bấm **Tải video lên**.")
+        st.subheader("Hoặc tải video của bạn")
+        st.caption("Chọn camera, thời điểm bắt đầu và tệp video. Tệp được lưu vào Supabase ở trạng thái chờ xử lý.")
         with st.form("video_upload", clear_on_submit=True):
             selected = st.selectbox("Camera", list(camera_labels))
             started_at = st.datetime_input("Thời gian bắt đầu", value=datetime.now())
@@ -657,7 +889,7 @@ def video_page(client: Client) -> None:
                     except Exception:
                         client.storage.from_("raw-videos").remove([storage_path])
                         raise
-                    st.success("Đã tải video lên. AI Worker sẽ xử lý khi được triển khai.")
+                    st.success("Video đã được đưa vào hàng đợi. Chạy Kaggle Worker để RetinaNet xử lý.")
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Tải video thất bại: {exc}")
@@ -665,7 +897,7 @@ def video_page(client: Client) -> None:
     try:
         rows = (
             client.table("videos")
-            .select("id,started_at,status,storage_path,cameras(name,area)")
+            .select("id,started_at,status,storage_path,metadata,cameras(name,area)")
             .order("started_at", desc=True)
             .limit(100)
             .execute()
@@ -673,10 +905,16 @@ def video_page(client: Client) -> None:
         )
         display = [
             {
+                "Mã": str(row.get("id", ""))[:8],
+                "Video": (row.get("metadata") or {}).get("original_filename") or row.get("storage_path", "").rsplit("/", 1)[-1],
                 "Camera": (row.get("cameras") or {}).get("name"),
-                "Bắt đầu": row.get("started_at"),
-                "Trạng thái": row.get("status"),
-                "Tệp": row.get("storage_path"),
+                "Thời gian": row.get("started_at"),
+                "Trạng thái": {
+                    "pending": "Chờ AI",
+                    "processing": "Đang xử lý",
+                    "completed": "Hoàn tất",
+                    "failed": "Thất bại",
+                }.get(row.get("status"), row.get("status", "—")),
             }
             for row in rows
         ]
@@ -687,8 +925,8 @@ def video_page(client: Client) -> None:
 
 def search_page(client: Client) -> None:
     st.header("Tìm người")
-    st.caption("Bước 3 / 4 · Tải ảnh rõ toàn thân hoặc nửa người để tạo truy vấn Re-ID.")
-    st.info("Chọn ảnh, điều chỉnh ngưỡng tương đồng nếu cần, rồi bấm **Tạo truy vấn**.")
+    st.caption("Gửi ảnh tham chiếu để tạo yêu cầu tìm kiếm trong database.")
+    st.warning("Re-ID Worker chưa được triển khai; hiện tại trang này chỉ lưu yêu cầu, chưa tìm ra danh tính hoặc hành trình.")
     with st.form("search_form", clear_on_submit=True):
         image = st.file_uploader("Ảnh truy vấn", type=["jpg", "jpeg", "png", "webp"])
         threshold = st.slider("Ngưỡng tương đồng", -1.0, 1.0, 0.65, 0.01)
@@ -748,13 +986,28 @@ def search_page(client: Client) -> None:
 
 def results_page(client: Client) -> None:
     st.header("Kết quả")
-    st.caption("Bước 4 / 4 · Xem kết quả RetinaNet và các đối sánh Re-ID")
+    st.caption("Chọn demo để xem ngay, hoặc kết quả AI sau khi Kaggle Worker xử lý video.")
+    results_mode = st.radio(
+        "Loại kết quả",
+        ["Demo xem ngay", "Kết quả AI"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="results_mode",
+    )
+    if results_mode == "Demo xem ngay":
+        render_demo_results()
+        return
+
     render_live_detection_results(client)
     st.divider()
-    with st.expander("Kết quả demo Re-ID và bản đồ mô phỏng", expanded=False):
-        render_demo_results()
-    st.divider()
-    st.subheader("Kết quả truy vấn Re-ID từ Supabase")
+    with st.expander("Truy vấn Re-ID từ Supabase", expanded=False):
+        st.caption("Re-ID xuyên camera chưa được triển khai; các truy vấn hiện có thể đang chờ xử lý.")
+        render_search_query_results(client)
+
+
+def render_search_query_results(client: Client) -> None:
+    """Show stored search requests without implying that Re-ID has run."""
+    st.subheader("Các truy vấn đã lưu")
     try:
         queries = (
             client.table("search_queries")
@@ -785,8 +1038,7 @@ def results_page(client: Client) -> None:
             st.dataframe(results, use_container_width=True, hide_index=True)
         else:
             st.info(
-                "Chưa có kết quả AI trong Supabase. Truy vấn thật vẫn đang pending; "
-                "phần phía trên là dữ liệu demo để xem trước giao diện."
+                "Chưa có kết quả Re-ID. Truy vấn đã lưu nhưng Worker tìm kiếm/Re-ID chưa được triển khai."
             )
     except Exception as exc:
         st.error(f"Không đọc được kết quả: {exc}")
@@ -797,17 +1049,21 @@ def main() -> None:
     client = supabase_client()
     apply_ui_theme()
 
+    if st.session_state.get("navigation") == "Kết quả":
+        st.session_state["navigation"] = "Kết quả demo"
+
     with st.sidebar:
         st.title("Outlier Re-ID")
         st.caption("Bản demo · Campus II Đại học Cần Thơ")
-        st.markdown("**Quy trình sử dụng**")
+        st.markdown("**Các mục chính**")
         page = st.radio(
             "Điều hướng",
             NAVIGATION_ITEMS,
             label_visibility="collapsed",
             key="navigation",
+            on_change=reset_demo_view_from_sidebar,
         )
-        st.caption("Camera → Video → Tìm người → Kết quả")
+        st.caption("Xem demo ngay · video AI cần chạy Kaggle")
         st.divider()
         if st.button("Đăng xuất", use_container_width=True):
             st.session_state.authenticated = False
@@ -818,7 +1074,7 @@ def main() -> None:
         "Camera": camera_page,
         "Video": video_page,
         "Tìm người": search_page,
-        "Kết quả": results_page,
+        "Kết quả demo": results_page,
     }
     pages[page](client)
 
