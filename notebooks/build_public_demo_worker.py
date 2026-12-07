@@ -14,7 +14,7 @@ import os, sys, subprocess
 from importlib.metadata import version, PackageNotFoundError
 PROJECT = Path('/kaggle/working/public-demo-worker')
 PROJECT.mkdir(parents=True, exist_ok=True)
-required = {'rfdetr': '1.11.2', 'boxmot': '25.0.0', 'av': '19.0.1', 'httpx': None, 'facexlib': '0.3.0', 'gdown': '5.2.0'}
+required = {'rfdetr': '1.11.2', 'boxmot': '25.0.0', 'av': '19.0.2', 'httpx': None, 'facexlib': '0.3.0', 'gdown': '5.2.0'}
 missing = []
 for package, expected in required.items():
     try: installed = version(package)
