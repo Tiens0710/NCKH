@@ -267,7 +267,7 @@ def main() -> None:
     parser.add_argument("--poll-seconds", type=float, default=15.0)
     parser.add_argument("--score-threshold", type=float, default=0.4)
     parser.add_argument("--sample-seconds", type=float, default=0.5)
-    parser.add_argument("--max-frames", type=int, default=120, help="Maximum sampled frames; 0 processes the full video")
+    parser.add_argument("--max-frames", type=int, default=0, help="Maximum sampled frames; 0 processes the full video")
     parser.add_argument("--max-image-side", type=int, default=1280)
     parser.add_argument(
         "--inference-batch-size",
@@ -277,6 +277,8 @@ def main() -> None:
     )
     parser.add_argument("--amp", action="store_true", help="Enable CUDA mixed-precision inference")
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
+    parser.add_argument("--detector", choices=("retinanet", "rfdetr-medium"), default="retinanet")
+    parser.add_argument("--rfdetr-precision", choices=("fp32", "fp16"), default="fp32", help="Opt-in FP16 requires CUDA and accuracy validation")
     parser.add_argument("--enable-reid", action="store_true", help="Run OSNet tracking and Re-ID enrichment")
     parser.add_argument("--backfill-latest", action="store_true", help="Enrich one completed RetinaNet video missing Re-ID")
     args = parser.parse_args()
@@ -309,9 +311,13 @@ def main() -> None:
         if video:
             if detector is None:
                 try:
-                    detector = load_detector(args.device)
+                    if args.detector == "rfdetr-medium":
+                        from .rfdetr_detector import load_detector as load_rfdetr
+                        detector = load_rfdetr(args.device, precision=args.rfdetr_precision)
+                    else:
+                        detector = load_detector(args.device)
                 except Exception:
-                    LOGGER.exception("Unable to load RetinaNet; leaving video available for retry")
+                    LOGGER.exception("Unable to load %s; leaving video available for retry", args.detector)
                     metadata = dict(video.get("metadata") or {})
                     metadata["detection"] = {"stage": "retinanet_person_detection", "status": "pending"}
                     client.table("videos").update({"status": "pending", "metadata": metadata}).eq("id", video["id"]).eq("status", "processing").execute()
