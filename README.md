@@ -19,14 +19,15 @@ tracking, Re-ID embedding và tìm kiếm vector.
   và FastAPI backend — dùng hostname private giữa hai service.
 - AI Worker: đã có bước phát hiện người bằng RetinaNet chạy riêng trên CPU;
   tracking và Re-ID chưa triển khai. Xem `backend/README.md` để chạy worker.
-- Kaggle Notebook: `notebooks/retinanet_kaggle.ipynb` chạy RetinaNet thủ công
-  khi cần, có thể dùng GPU của Kaggle. Đây là AI batch worker, không thay thế
-  FastAPI đang phục vụ API web.
+- Kaggle Notebook: `notebooks/retinanet_kaggle.ipynb` chạy RetinaNet theo từng
+  đợt video; đây không phải backend luôn trực tuyến.
 - Streamlit: đã có bản demo một dịch vụ để triển khai nhanh lên Community Cloud.
-- Trang Video của Streamlit có sẵn video mẫu `people-detection.mp4`: có thể xem tự
-  động trong trình duyệt hoặc bấm **Dùng video mẫu này cho pipeline AI** để tạo một
-  video `pending` trong Supabase, sau đó chạy Kaggle Worker.
-- Demo hiện tại: trang Kết quả có kết quả mô phỏng và bản đồ vệ tinh Leafmap để
+- Luồng demo gọn trên **một trang Thử RetinaNet**: bấm **Dùng video mẫu** hoặc
+  tải video của bạn lên → trạng thái và kết quả bounding box xuất hiện ngay bên
+  dưới. Nếu Kaggle Worker đang tắt, mở notebook và bấm **Run All** một lần cho
+  cả đợt; trang tự cập nhật khi xử lý xong. Xem
+  `notebooks/README.md` để biết cách sử dụng.
+- Demo hiện tại: mục **Tùy chọn nâng cao → Hành trình mô phỏng** có kết quả mô phỏng và bản đồ vệ tinh Leafmap để
   trình bày tuyến di chuyển trong Campus II Đại học Cần Thơ; dữ liệu này chỉ nằm
   trên giao diện, không ghi đè kết quả AI trong Supabase.
 - Tài liệu nghiên cứu: `index.html` (bản public tại Vercel) và bản sao
@@ -238,6 +239,29 @@ Mở `http://127.0.0.1:3000`. Badge phía trên sẽ hiển thị:
 - `query-images`: ảnh người cần tìm.
 - `campus-maps`: sơ đồ khu vực.
 - `raw-detections`: file JSON detection lớn hoặc dữ liệu trung gian.
+
+### Theo dõi và tìm ứng viên Re-ID trên Kaggle
+
+Notebook `notebooks/retinanet_kaggle.ipynb` chạy Worker với RetinaNet và OSNet.
+Khi khởi động phiên mới, Worker sẽ bổ sung tracklet/vector cho một video RetinaNet
+đã xử lý gần nhất nếu nó chưa có Re-ID. Video mới đi qua các bước:
+
+1. RetinaNet phát hiện người trong các frame lấy mẫu.
+2. IoU nối khung bao gần nhau thành track ID **trong cùng video**. Mất dấu lâu
+   có thể sinh track mới cho cùng một người; đây không phải tracking liên tục.
+3. Worker cắt ảnh người rõ nhất trong mỗi track, lưu vào bucket private
+   `person-crops`, tạo vector OSNet 512 chiều và ghi `tracklets`,
+   `tracklet_embeddings` vào Supabase.
+4. Vào **Tìm người**, tải ảnh toàn thân đã cắt rõ; Worker tính vector cùng mô
+   hình và lưu ứng viên vào `search_results`. Vào **Kết quả** xem camera, thời
+   điểm và điểm tương đồng. Các kết quả này cần kiểm tra thủ công.
+
+Bản đồ thật chỉ hiển thị camera khi `map_x` là vĩ độ và `map_y` là kinh độ hợp
+lệ. Hai camera demo hiện chưa có cặp tọa độ hợp lệ, vì vậy sẽ không có hành
+trình trên bản đồ. Cần video từ **ít nhất hai camera**, đồng hồ chính xác,
+tọa độ camera đã khảo sát và ảnh truy vấn phù hợp để thử Re-ID chéo camera.
+Mô hình OSNet dùng checkpoint của [tác giả](https://huggingface.co/kaiyangzhou/osnet);
+chưa fine-tune cho khuôn viên nên điểm tương đồng không phải bằng chứng danh tính.
 
 ### Chế độ demo hành trình
 
