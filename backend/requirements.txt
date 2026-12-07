@@ -3,3 +3,4 @@ uvicorn[standard]==0.52.4
 supabase==2.31.0
 pydantic-settings==2.15.0
 python-multipart==0.0.32
+filelock==3.32.7

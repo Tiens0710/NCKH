@@ -1,0 +1,7 @@
+# Install after the appropriate CPU/CUDA torch build. Web API does not load models.
+-r requirements.txt
+rfdetr==1.11.2
+boxmot==25.0.0
+av==19.0.1
+facexlib==0.3.0
+gdown==5.2.0

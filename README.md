@@ -1,5 +1,10 @@
 # Outlier Re-ID
 
+Demo đa camera mới: [hướng dẫn chạy](backend/multicam/README.md).
+Trang `/multicam` chạy RF-DETR Medium + StrongSORT trên 3 video giả lập cùng nguồn,
+hiển thị bounding box/ID, log tiến độ và JSON. Kết quả liên camera là ứng viên dựa
+trên màu trang phục; chưa được xem là độ chính xác nhận diện danh tính.
+
 Hệ thống tìm kiếm và truy vết một người qua nhiều camera bằng phát hiện người,
 tracking, Re-ID embedding và tìm kiếm vector.
 
@@ -280,6 +285,22 @@ Khi triển khai, đặt `BACKEND_INTERNAL_URL` trên Vercel thành URL HTTPS c�
 `CORS_ORIGINS`.
 
 ## Cấu trúc chính
+
+### Thử nghiệm màu quần áo
+
+AI Worker bổ sung `clothing_colors.upper` (áo) và `clothing_colors.lower`
+(quần/váy) cho mỗi detection. Streamlit hiển thị màu cạnh bounding box và
+trong bảng kết quả. Chạy lại video để sinh trường màu cho kết quả cũ.
+
+Thử cục bộ: `python -m backend.ai.demo_clothing_colors test_data/people-detection.mp4`.
+Ảnh minh họa và JSON lưu tại `test_data/clothing-color-demo/`.
+
+Đây là ước lượng HSV trên vùng thân trung tâm, chưa tách nền bằng segmentation
+hoặc tổng hợp theo track. `dominant_fraction` là tỷ lệ pixel cùng nhóm màu,
+không phải xác suất dự đoán đúng. Ánh sáng, che khuất và áo nhiều màu có thể
+làm sai kết quả; vùng quá nhỏ trả về `chưa rõ`.
+Vùng có độ sáng thấp được gộp vào `đen/tối`; bản thử chưa phân biệt chắc
+đen với xanh đậm hoặc tím đậm.
 
 ```text
 D:\NCKH

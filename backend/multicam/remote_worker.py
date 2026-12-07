@@ -1,0 +1,195 @@
+"""Authenticated, bounded GPU queue worker. No Supabase credentials on Kaggle."""
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from uuid import UUID
+
+import httpx
+
+LOG = logging.getLogger(__name__)
+MAX_BYTES = 48 * 1024 * 1024
+MAX_VIDEO_EDGE = 1280
+MAX_VIDEO_FPS = 10
+MAX_VIDEO_SECONDS = 30
+STAGES = {"preparing": "Chuẩn bị video", "loading_models": "Đang nạp RF-DETR", "loading_faces": "Đang nạp RetinaFace + AdaFace",
+          "tracking": "Phát hiện người và tracking", "completed": "Đang dựng video kết quả"}
+
+
+def apply_capture_metadata(result: dict, job: dict) -> None:
+    """Keep unknown recording times unknown and never infer chronology from file order."""
+    known = []
+    for index, item in enumerate(job["inputs"]):
+        camera = next(camera for camera in result["cameras"] if camera["camera_id"] == f"CAM-{index + 1}")
+        camera["timeline_known"] = item.get("timeline_known", bool(item.get("source_path")))
+        known.append(camera["timeline_known"])
+        if item.get("location"):
+            camera["location"] = item["location"]
+        if item.get("source_kind"):
+            camera["source_kind"] = item["source_kind"]
+    if not all(known):
+        result["links"] = []
+        for track in result["tracks"]:
+            track["global_person_id"] = None
+            track["association_status"] = "unsynchronized"
+        for camera in result["cameras"]:
+            for frame in camera["frames"]:
+                for detection in frame["detections"]:
+                    detection["global_person_id"] = None
+
+
+def normalize_video(source: Path, target: Path) -> None:
+    """Decode only the first 30 seconds; bound resolution, fps and output frames."""
+    import cv2
+    from .video_io import H264Writer
+    capture = cv2.VideoCapture(str(source))
+    writer = None
+    try:
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        width, height = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if not capture.isOpened() or not 1 <= fps <= 240 or min(width, height) < 16 or max(width, height) > 4096:
+            raise ValueError("Video không hợp lệ hoặc độ phân giải vượt 4096px")
+        scale = min(1, MAX_VIDEO_EDGE / max(width, height))
+        size = tuple(max(2, int(value * scale) // 2 * 2) for value in (width, height))
+        output_fps = min(MAX_VIDEO_FPS, fps)
+        writer = H264Writer(target, output_fps, *size)
+        written, next_time = 0, 0.0
+        for index in range(min(int(fps * MAX_VIDEO_SECONDS), 7200)):
+            ok, image = capture.read()
+            if not ok: break
+            timestamp = index / fps
+            if timestamp + 1e-6 < next_time: continue
+            writer.write(cv2.resize(image, size)); written += 1
+            next_time += 1 / output_fps
+            if written >= MAX_VIDEO_FPS * MAX_VIDEO_SECONDS: break
+        if written < 3: raise ValueError("Video quá ngắn; cần ít nhất 3 ảnh giải mã được")
+    finally:
+        capture.release()
+        if writer is not None: writer.close()
+
+
+class RemoteWorker:
+    def __init__(self, base_url: str, token: str, root: Path):
+        if not base_url.startswith("https://"):
+            raise ValueError("Worker requires HTTPS")
+        self.endpoint = base_url.rstrip("/") + "/api/demo/worker"
+        self.root = root.resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        # Never enable httpx DEBUG logging: signed upload/download URLs are capabilities.
+        self.client = httpx.Client(timeout=30, follow_redirects=False)
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    def api(self, action, **fields):
+        for attempt in range(3):
+            try:
+                response = self.client.post(self.endpoint, headers=self.headers, json={"action": action, **fields})
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPError:
+                if attempt == 2: raise RuntimeError("Không liên lạc được API demo") from None
+                time.sleep(2)
+
+    def download(self, url, path):
+        count = 0
+        with self.client.stream("GET", url) as response:
+            if not response.is_success: raise RuntimeError("Không tải được video đầu vào")
+            with path.open("wb") as stream:
+                for chunk in response.iter_bytes():
+                    count += len(chunk)
+                    if count > MAX_BYTES: raise ValueError("Video vượt 48 MB")
+                    stream.write(chunk)
+
+    def process(self, job):
+        from .report import render_overview, render_videos
+        from .public_demo import export_public_demo
+        identifier = str(UUID(job["id"]))
+        workspace = self.root / identifier
+        workspace.mkdir(exist_ok=False)
+        context = {"id": identifier, "claim": job["claim"]}
+        started = time.monotonic()
+        child = None
+        try:
+            cameras = []
+            for index, item in enumerate(job["inputs"]):
+                camera_id = f"CAM-{index + 1}"
+                raw, normalized = workspace / f"input-{index}.bin", workspace / f"{camera_id}.mp4"
+                self.api("progress", **context, stage=f"Chuẩn bị camera {index + 1}", progress=0.02)
+                self.download(item["url"], raw)
+                normalize_video(raw, normalized)
+                cameras.append({"camera_id": camera_id, "name": item.get("name", f"Camera {index + 1}"), "video_path": str(normalized),
+                                "timeline_start_seconds": item.get("timeline_start_seconds", 0)})
+            manifest = workspace / "manifest.json"
+            face_enabled = os.environ.get("MULTICAM_FACE_ENABLED", "0") == "1"
+            face_checkpoint = os.environ.get("ADAFACE_CHECKPOINT") if face_enabled else None
+            if face_enabled and (not face_checkpoint or not Path(face_checkpoint).is_file()):
+                raise RuntimeError("AdaFace enabled but checkpoint missing; run face model setup before starting worker")
+            manifest.write_text(json.dumps({"cameras": cameras, "device": "cuda", "frame_stride": 1,
+                                           "inference_resolution": 768, "detection_threshold": 0.4,
+                                           "simulation": job.get("simulation", True),
+                                           "face_enabled": face_enabled, "face_checkpoint": face_checkpoint,
+                                           "provenance": job.get("provenance", "Guest-provided camera simulation; first 30 seconds")}))
+            output_root = workspace / "runs"
+            output_root.mkdir()
+            env = {**os.environ, "MULTICAM_OUTPUT_ROOT": str(output_root), "PYTHONUNBUFFERED": "1"}
+            with (workspace / "worker.log").open("w") as log:
+                child = subprocess.Popen([sys.executable, "-u", "-m", "backend.multicam.run", "--manifest", str(manifest),
+                                          "--run-id", identifier], env=env, stdout=log, stderr=subprocess.STDOUT)
+                output = output_root / identifier
+                while child.poll() is None:
+                    if time.monotonic() - started > 600:
+                        child.kill(); child.wait(); raise TimeoutError("Quá 10 phút xử lý; đã dừng để tránh treo")
+                    state_path = output / "status.json"
+                    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                    self.api("progress", **context, stage=STAGES.get(state.get("stage"), "Đang xử lý video"),
+                             progress=0.05 + 0.8 * state.get("progress", 0))
+                    LOG.info("%s | %s | %.0f%%", identifier[:8], state.get("stage", "starting"), 100 * state.get("progress", 0))
+                    time.sleep(5)
+            if child.returncode:
+                LOG.error("Local diagnostics: %s", workspace / "worker.log")
+                raise RuntimeError("Pipeline AI thất bại; quản trị viên có thể xem worker.log trên Kaggle")
+            self.api("progress", **context, stage="Dựng video có khung bao và ID", progress=0.9)
+            result = json.loads((output / "result.json").read_text())
+            apply_capture_metadata(result, job)
+            render_videos(result, output)
+            # Bound contact-sheet memory for crowded clips; full track data stays in JSON.
+            render_overview({**result, "tracks": result["tracks"][:12]}, output)
+            archive_path = export_public_demo(result, output, job.get("source", {"name": "Video khách tải lên", "url": ""}))
+            with zipfile.ZipFile(archive_path) as archive:
+                for item in job["outputs"]:
+                    data = archive.read(item["name"])
+                    response = self.client.put(item["url"], content=data,
+                                               headers={"Content-Type": "image/jpeg" if item["name"].endswith("jpg") else "video/mp4"})
+                    if not response.is_success: raise RuntimeError("Không lưu được kết quả")
+                payload = json.loads(archive.read("result.json"))
+                self.api("complete", **context, result=payload)
+            LOG.info("%s completed: %s tracks", identifier[:8], len(result["tracks"]))
+        except KeyboardInterrupt:
+            self.api("fail", **context, message="Worker đã được dừng")
+            raise
+        except Exception as error:
+            LOG.error("%s failed: %s", identifier[:8], type(error).__name__)
+            self.api("fail", **context, message=str(error)[:250] if not isinstance(error, httpx.HTTPError) else "Lỗi truyền dữ liệu")
+        finally:
+            if child and child.poll() is None: child.kill(); child.wait()
+            if (workspace / "worker.log").is_file():
+                logs = self.root / "diagnostics"
+                logs.mkdir(exist_ok=True)
+                shutil.copyfile(workspace / "worker.log", logs / f"{identifier}.log")
+            # Exact per-job temporary directory, never the shared workspace/root.
+            if workspace.parent == self.root and workspace.name == identifier:
+                shutil.rmtree(workspace)
+
+    def run(self):
+        LOG.info("Public demo worker ready; polling every 5 seconds. Interrupt cell to stop.")
+        try:
+            while True:
+                job = self.api("claim")["job"]
+                if job: self.process(job)
+                else: time.sleep(5)
+        finally:
+            self.client.close()

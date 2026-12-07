@@ -256,14 +256,17 @@ def _build_bbox_video_html(
         if (boxWidth <= 0 || boxHeight <= 0) continue;
         ctx.strokeStyle = "#ff5a24";
         ctx.strokeRect(x1, y1, boxWidth, boxHeight);
-        const label = `Người · ${(Number(detection.score || 0) * 100).toFixed(1)}%`;
+        const colors = detection.clothing_colors;
+        const colorLabel = colors ? ` · áo ${colors.upper?.label || "chưa rõ"} · quần/váy ${colors.lower?.label || "chưa rõ"} (ước lượng)` : "";
+        const label = `Người · ${(Number(detection.score || 0) * 100).toFixed(1)}%${colorLabel}`;
         const labelHeight = fontSize * 1.55;
-        const labelWidth = ctx.measureText(label).width + fontSize;
+        const labelWidth = Math.min(canvas.width, ctx.measureText(label).width + fontSize);
+        const labelX = Math.max(0, Math.min(x1, canvas.width - labelWidth));
         const labelY = Math.max(0, y1 - labelHeight);
         ctx.fillStyle = "#ff5a24";
-        ctx.fillRect(x1, labelY, labelWidth, labelHeight);
+        ctx.fillRect(labelX, labelY, labelWidth, labelHeight);
         ctx.fillStyle = "#ffffff";
-        ctx.fillText(label, x1 + fontSize / 2, labelY + fontSize * 1.12);
+        ctx.fillText(label, labelX + fontSize / 2, labelY + fontSize * 1.12, labelWidth - fontSize);
       }
       const sampleTime = Number(sample.time_seconds ?? 0).toFixed(2);
       status.textContent = boxes.length
@@ -458,6 +461,8 @@ def render_live_detection_results(client: Client) -> None:
                             "Frame": frame.get("frame_index"),
                             "Thời gian (giây)": frame.get("time_seconds"),
                             "Độ tin cậy": f"{float(person_box.get('score', 0.0)):.1%}",
+                            "Màu áo (ước lượng)": (person_box.get("clothing_colors") or {}).get("upper", {}).get("label", "chưa rõ"),
+                            "Màu quần/váy (ước lượng)": (person_box.get("clothing_colors") or {}).get("lower", {}).get("label", "chưa rõ"),
                             "X1": box[0],
                             "Y1": box[1],
                             "X2": box[2],
