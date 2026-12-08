@@ -21,6 +21,15 @@ STAGES = {"preparing": "Chuẩn bị video", "loading_models": "Đang nạp RF-D
           "tracking": "Phát hiện người và tracking", "completed": "Đang dựng video kết quả"}
 
 
+class RemoteAPIError(RuntimeError):
+    def __init__(self, status_code=None):
+        self.status_code = status_code
+        message = ("Worker token bị từ chối; kiểm tra MULTICAM_WORKER_TOKEN" if status_code in (401, 403)
+                   else f"API demo chưa sẵn sàng (HTTP {status_code})" if status_code
+                   else "Không kết nối được API demo; kiểm tra Internet và máy chủ")
+        super().__init__(message)
+
+
 def apply_capture_metadata(result: dict, job: dict) -> None:
     """Keep unknown recording times unknown and never infer chronology from file order."""
     known = []
@@ -85,13 +94,16 @@ class RemoteWorker:
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def api(self, action, **fields):
+        status = None
         for attempt in range(3):
             try:
                 response = self.client.post(self.endpoint, headers=self.headers, json={"action": action, **fields})
                 response.raise_for_status()
                 return response.json()
-            except httpx.HTTPError:
-                if attempt == 2: raise RuntimeError("Không liên lạc được API demo") from None
+            except httpx.HTTPError as error:
+                status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+                if status in (401, 403) or attempt == 2:
+                    raise RemoteAPIError(status) from None
                 time.sleep(2)
 
     def download(self, url, path):
@@ -160,12 +172,21 @@ class RemoteWorker:
             render_overview({**result, "tracks": result["tracks"][:12]}, output)
             archive_path = export_public_demo(result, output, job.get("source", {"name": "Video khách tải lên", "url": ""}))
             with zipfile.ZipFile(archive_path) as archive:
+                payload = json.loads(archive.read("result.json"))
+                # Keep the sanitized JSON for ranking inspection after temporary
+                # videos are removed. Never retain internal biometric templates here.
+                results = self.root / "results"
+                results.mkdir(exist_ok=True)
+                retained = results / f"{identifier}.json"
+                pending = retained.with_suffix(".tmp")
+                pending.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+                pending.replace(retained)
+                LOG.info("%s | search index ready: %s tracks | %s", identifier[:8], len(payload["tracks"]), retained)
                 for item in job["outputs"]:
                     data = archive.read(item["name"])
                     response = self.client.put(item["url"], content=data,
                                                headers={"Content-Type": "image/jpeg" if item["name"].endswith("jpg") else "video/mp4"})
                     if not response.is_success: raise RuntimeError("Không lưu được kết quả")
-                payload = json.loads(archive.read("result.json"))
                 self.api("complete", **context, result=payload)
             LOG.info("%s completed: %s tracks", identifier[:8], len(result["tracks"]))
         except KeyboardInterrupt:
@@ -186,10 +207,22 @@ class RemoteWorker:
 
     def run(self):
         LOG.info("Public demo worker ready; polling every 5 seconds. Interrupt cell to stop.")
+        last_idle = 0
         try:
             while True:
-                job = self.api("claim")["job"]
+                try:
+                    job = self.api("claim")["job"]
+                except RemoteAPIError as error:
+                    if error.status_code in (401, 403):
+                        raise
+                    LOG.warning("%s | retry in 30 seconds; no video claimed", error)
+                    time.sleep(30)
+                    continue
                 if job: self.process(job)
-                else: time.sleep(5)
+                else:
+                    if time.monotonic() - last_idle >= 60:
+                        LOG.info("Worker alive | waiting for a video | no pending job")
+                        last_idle = time.monotonic()
+                    time.sleep(5)
         finally:
             self.client.close()

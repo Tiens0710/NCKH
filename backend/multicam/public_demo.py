@@ -4,6 +4,7 @@ import zipfile
 from pathlib import Path
 
 from .face import public_face_summary
+from .ranking import build_search_index
 
 
 def export_public_demo(result: dict, output: Path, source: dict | None = None) -> Path:
@@ -41,6 +42,7 @@ def export_public_demo(result: dict, output: Path, source: dict | None = None) -
         if "association_method" in track:
             item["association_method"] = track["association_method"]
         payload["tracks"].append(item)
+    payload["search_index"] = build_search_index(payload["tracks"])
     target = output / "public-demo.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("result.json", json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2))

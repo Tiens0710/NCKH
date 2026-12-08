@@ -45,6 +45,7 @@ export function PeopleScreen({ embedded = false, resultOverride, onInspect, onLo
       for (const hit of searchPeople(rows.map(row => row.track), query)) ranking.set(hit.track.track_key, Math.max(ranking.get(hit.track.track_key) ?? 0, hit.score));
     }
     hits.sort((a,b)=>sort==='relevance' ? (ranking.get(b.row.track.track_key) ?? 0)-(ranking.get(a.row.track.track_key) ?? 0) || a.row.track.track_key.localeCompare(b.row.track.track_key) : sort==='confidence'?b.row.score-a.row.score:sort==='time'?a.row.first-b.row.first:a.row.camera.name.localeCompare(b.row.camera.name));
+    hits = hits.map(hit => ranking.has(hit.row.track.track_key) ? { ...hit, reasons: [...hit.reasons, `Điểm phù hợp BM25: ${ranking.get(hit.row.track.track_key)!.toFixed(3)}. Điểm truy hồi mô tả, không phải xác suất đúng danh tính.`] } : hit);
     if (!references.length || !result) return hits;
     const related = new Set(references.flatMap(key => directEvidence(result, app.notes, key).rows.map(row => row.track.track_key)));
     return hits.filter(hit => related.has(hit.row.track.track_key)).map(hit => ({ ...hit, reasons: [...hit.reasons, 'Có liên kết với ảnh tham chiếu. Xem trạng thái xác nhận trong mục Hành trình.'] }));
