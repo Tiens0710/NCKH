@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
-import { Camera, Maximize2, Play, Pause, Search, Settings2, Video, X } from "lucide-react";
+import { Maximize2, Play, Pause, Search, Settings2, SlidersHorizontal, Video, X } from "lucide-react";
 import { DEMO_SAMPLES } from "@/lib/demo-samples";
 import type { DemoCamera } from "@/lib/public-demo";
 import { appearances, cameraJourney, seconds, type Appearance } from "@/lib/evidence";
@@ -23,7 +23,7 @@ export function MonitorScreen() {
   const app = useWorkspace();
   const [feedQuery,setFeedQuery]=useState(''),[feedType,setFeedType]=useState('all'),[feedZone,setFeedZone]=useState('');
   const [selectedId, setSelectedId] = useState('');
-  const [columns, setColumns] = useState(2);
+  const [layout, setLayout] = useState('auto');
   const [paused, setPaused] = useState(false);
   function controlPlayback() {
     const next = !paused;
@@ -58,12 +58,20 @@ export function MonitorScreen() {
   const feedZones=[...new Set(allFeeds.map(feed=>feed.zone).filter((value):value is string=>!!value))];
   const feeds=allFeeds.filter(feed=>(!feedZone||feed.zone===feedZone)&&feed.name.toLocaleLowerCase('vi').includes(feedQuery.toLocaleLowerCase('vi'))&&(feedType==='all'||feedType==='live'&&!!(feed.stream||feed.realtime)||feedType==='recorded'&&!feed.stream&&!feed.realtime));
   const sampleMode = showSamples || !!(result && app.replay) || (!result && !configured.length);
+  const columns = layout === 'auto' ? (feeds.length <= 1 ? 1 : feeds.length <= 4 ? 2 : feeds.length <= 9 ? 3 : 4) : Number(layout);
+  const filtersActive = !!(feedQuery || feedZone || feedType !== 'all');
+  function resetFilters() {
+    setFeedQuery('');
+    setFeedType('all');
+    setFeedZone('');
+  }
   function selectPerson(row: Appearance) {
     if (clipState.source === sourceId) for (const id of Object.keys(clipState.cues)) { const player = tiles.current[id]?.querySelector('video'); if (player) { player.currentTime = 0; void player.play().catch(() => {}); } }
     setClipState({ source: sourceId, cues: {} });
     app.setSelection({ trackKey: row.track.track_key, cameraId: row.camera.camera_id, seconds: row.first, revision: (app.selection?.revision ?? 0) + 1 });
   }
   function openEvidence(row: Appearance) {
+    if (!feeds.some(feed => feed.id === row.camera.camera_id)) resetFilters();
     const duration = row.camera.duration_seconds;
     const start = Math.max(0, Math.min(row.first, Math.max(0, duration - .01)));
     const revision = (app.selection?.revision ?? 0) + 1;
@@ -77,16 +85,36 @@ export function MonitorScreen() {
     const player = tiles.current[id]?.querySelector('video'); if (player) { player.currentTime = 0; void player.play().catch(() => {}); }
   }
   return <>
-    <div className="ct-monitor-heading ct-console-heading"><div><p className="ct-location-line">Đại học Cần Thơ <span>/</span> Khu II</p><h1>Giám sát khuôn viên</h1></div><div className="ct-monitor-actions"><Link href="/workspace/history">Lịch sử</Link><button className="ct-button ct-primary" aria-haspopup="dialog" aria-expanded={searchOpen} onClick={() => setSearchOpen(true)}><Search size={17} />Tìm người</button></div></div>
-    <div className="ct-monitor-status" role="status"><span>{feeds.length} camera đang hiển thị</span><span>{sampleMode ? 'Video mẫu · ghi sẵn' : result ? 'Kết quả đã lưu' : 'Nguồn đã cấu hình'}</span><span>AI: {app.online === null ? 'đang kiểm tra' : app.online ? 'sẵn sàng' : 'chưa kết nối'}</span></div>
+    <div className="ct-monitor-heading ct-console-heading">
+      <div><h1>Giám sát khuôn viên</h1><p className="ct-location-line">Đại học Cần Thơ · Khu II</p></div>
+      <div className="ct-monitor-actions">
+        <Link className="ct-button" href="/workspace/videos">Thêm nguồn</Link>
+        <button className="ct-button ct-primary" aria-haspopup="dialog" aria-expanded={searchOpen} onClick={() => setSearchOpen(true)}><Search size={17} />Tìm người</button>
+      </div>
+    </div>
     {searchOpen ? <Modal titleId="person-search-title" className="ct-search-drawer" onClose={() => setSearchOpen(false)}><div className="ct-drawer-head"><div><p>Tra cứu đối tượng</p><h2 id="person-search-title">Tìm người</h2></div><button aria-label="Đóng tìm người" onClick={() => setSearchOpen(false)}><X size={20} /></button></div><p className="ct-drawer-intro">Nhập đặc điểm trang phục hoặc chọn bộ lọc. Chọn kết quả để xem đoạn video tương ứng.</p><PeopleScreen embedded resultOverride={result ?? null} onLoadSample={async () => { await app.showReplay(); setShowRecording(true); setShowSamples(false); }} onInspect={row => { openEvidence(row); setSearchOpen(false); requestAnimationFrame(() => tiles.current[row.camera.camera_id]?.focus({ preventScroll: true })); }} /></Modal> : null}
     <div className={`ct-monitor-layout${result ? ' ct-evidence-mode' : ''}`}>
       <section className="ct-monitor-feeds" aria-label="Xem camera">
-        <div className="ct-wall-head"><h2><Camera size={16} />Camera và bằng chứng</h2><span>{feeds.length} nguồn video</span><button type="button" onClick={() => { setShowSamples(!showSamples); }}>{showSamples ? 'Quay lại phiên hiện tại' : 'Video mẫu P-DESTRE'}</button><span className="ct-wall-source">{sampleMode ? result && app.replay ? 'Mẫu MARS' : sample.short_label ?? sample.title : result ? 'Phiên đã lưu' : 'Camera đã cấu hình'}</span>{hasStreams && app.job?.result ? <button onClick={() => { setShowRecording(!showRecording); setShowSamples(false); }}>{showRecording ? 'Xem camera kết nối' : 'Xem kết quả đã lưu'}</button> : null}</div>
-        <div className="ct-feed-filters"><label>Tìm camera<input type="search" value={feedQuery} maxLength={100} onChange={e=>setFeedQuery(e.target.value)} placeholder="Tên camera"/></label><label>Nguồn<select value={feedType} onChange={e=>setFeedType(e.target.value)}><option value="all">Tất cả nguồn</option><option value="live">Luồng trực tiếp</option><option value="recorded">Video / nguồn chưa kết nối</option></select></label>{feedZones.length?<label>Khu vực<select value={feedZone} onChange={e=>setFeedZone(e.target.value)}><option value="">Tất cả khu vực</option>{feedZones.map(zone=><option key={zone}>{zone}</option>)}</select></label>:null}</div>
-        {!feeds.length?<div className="ct-ops-empty"><p>Không có nguồn phù hợp với bộ lọc.</p><button onClick={()=>{setFeedQuery('');setFeedType('all');setFeedZone('');}}>Hiển thị tất cả camera</button></div>:null}
-        <div className="ct-wall-controls"><label>Bố cục<select aria-label="Bố cục camera" value={columns} onChange={event => setColumns(Number(event.target.value))}><option value={2}>2 × 2</option><option value={3}>3 × 3</option><option value={4}>4 × 4</option></select></label><button className="ct-button" onClick={controlPlayback}>{paused ? <Play size={14}/> : <Pause size={14}/>} {paused ? 'Phát video' : 'Dừng video'}</button><Link href="/workspace/videos">Thêm nguồn</Link></div>
-        <div className="ct-camera-wall" data-columns={columns}>{feeds.map(camera => {
+        <div className="ct-wall-head">
+          <div className="ct-wall-title"><h2>Camera</h2><span role="status">{filtersActive ? `${feeds.length}/${allFeeds.length}` : feeds.length} nguồn · {sampleMode ? (result ? 'Mẫu MARS' : 'Mẫu P-DESTRE') : result ? 'Phiên đã lưu' : 'Đã cấu hình'}</span></div>
+          <div className="ct-wall-tools">
+            <label><span className="ct-sr-only">Bố cục camera</span><select value={layout} onChange={event => setLayout(event.target.value)}><option value="auto">Tự động</option><option value="2">2 cột</option><option value="3">3 cột</option><option value="4">4 cột</option></select></label>
+            <button type="button" onClick={controlPlayback} disabled={!feeds.length}>{paused ? <Play size={15}/> : <Pause size={15}/>} {paused ? 'Phát' : 'Tạm dừng'}</button>
+            <details className="ct-wall-options">
+              <summary><SlidersHorizontal size={15} />Tùy chọn{filtersActive ? ' · Đang lọc' : ''}</summary>
+              <div className="ct-feed-filters">
+                <label>Tìm camera<input type="search" value={feedQuery} maxLength={100} onChange={event => setFeedQuery(event.target.value)} placeholder="Tên camera" /></label>
+                <label>Loại nguồn<select value={feedType} onChange={event => setFeedType(event.target.value)}><option value="all">Tất cả nguồn</option><option value="live">Luồng trực tiếp</option><option value="recorded">Video / nguồn chưa kết nối</option></select></label>
+                {feedZones.length ? <label>Khu vực<select value={feedZone} onChange={event => setFeedZone(event.target.value)}><option value="">Tất cả khu vực</option>{feedZones.map(zone => <option key={zone}>{zone}</option>)}</select></label> : null}
+                {filtersActive ? <button type="button" onClick={resetFilters}>Xóa bộ lọc</button> : null}
+                {(configured.length > 0 || result) && <button type="button" onClick={() => { resetFilters(); setShowSamples(!showSamples); }}>{showSamples ? 'Quay lại phiên hiện tại' : 'Xem video mẫu'}</button>}
+                {hasStreams && app.job?.result ? <button type="button" onClick={() => { resetFilters(); setShowRecording(!showRecording); setShowSamples(false); }}>{showRecording ? 'Xem camera kết nối' : 'Xem kết quả đã lưu'}</button> : null}
+              </div>
+            </details>
+          </div>
+        </div>
+        {!feeds.length ? <div className="ct-ops-empty"><p>Không có nguồn phù hợp với bộ lọc.</p><button onClick={resetFilters}>Hiển thị tất cả camera</button></div> : null}
+        <div className="ct-camera-wall" data-columns={columns} data-featured={layout === 'auto' && feeds.length === 3}>{feeds.map(camera => {
           const observation = journey?.rows.find(row => row.camera.camera_id === camera.id);
           return <article key={camera.id} ref={element => { tiles.current[camera.id] = element; }} tabIndex={-1} className={`ct-camera-tile${selectedId === camera.id ? ' is-selected' : ''}`} aria-label={camera.name}>
             <div className="ct-feed-heading"><h3>{camera.name}</h3><span>{observation?.relationship === 'candidate' ? 'Đề xuất từ AI' : camera.realtime ? 'AI tự động' : camera.stream ? 'HLS · chỉ phát video' : camera.pendingRtsp ? 'RTSP · chờ bộ kết nối' : camera.src ? camera.processed ? 'Đã xử lý' : 'Ghi sẵn' : 'Chưa có video'}</span>{camera.src || camera.realtime ? <button aria-label={`Phóng to ${camera.name}`} title={`Phóng to ${camera.name}`} onClick={event => { void event.currentTarget.closest('article')?.requestFullscreen().catch(() => app.setError('Không mở được toàn màn hình. Dùng nút toàn màn hình trong video để thử lại.')); }}><Maximize2 size={15} /></button> : null}</div>
@@ -99,12 +127,12 @@ export function MonitorScreen() {
         {!result && app.job && app.job.status !== 'completed' ? <p className="ct-caption" role="status">{app.job.stage}</p> : null}
       </section>
       <aside className="ct-monitor-rail" aria-label="Người tham chiếu, bản đồ và hành trình">
-        {reference ? <section className="ct-reference-person" aria-label="Ảnh người đang đối chiếu"><TrackPortrait row={reference} /><div><span>Người tham chiếu · L{reference.track.local_track_id}</span><h2>{reference.camera.name}</h2><p>Áo {reference.track.clothing_colors?.upper?.label ?? 'chưa rõ'} · quần/váy {reference.track.clothing_colors?.lower?.label ?? 'chưa rõ'}</p><small>Chọn một lần xuất hiện để xem đoạn video tương ứng.</small></div></section> : null}
-        <section className="ct-monitor-map"><div className="ct-section-head"><h2>Khu II · Cần Thơ</h2><Link href="/workspace/cameras" aria-label="Thiết lập camera" title="Đặt vị trí camera"><Settings2 size={16} /></Link></div>
+        <section className="ct-monitor-map"><div className="ct-section-head"><h2>Bản đồ Khu II</h2><Link href="/workspace/cameras" aria-label="Thiết lập camera" title="Đặt vị trí camera"><Settings2 size={16} /></Link></div>
           <CampusExplorer key={sourceId || 'raw-samples'} cameras={feeds.map(camera => ({ ...camera, observation: journey?.rows.find(row => row.camera.camera_id === camera.id) }))} edges={journey?.edges ?? []} selectedId={selectedId} onOpenGrid={id => { const row = journey?.rows.find(row => row.camera.camera_id === id); if (row) openEvidence(row); else { setSelectedId(id); tiles.current[id]?.scrollIntoView({ block: 'nearest' }); tiles.current[id]?.focus({ preventScroll: true }); } }} />
           <p className="ct-map-note">{feeds.some(camera => camera.location) ? 'Chọn camera trên bản đồ để xem video.' : configured.length && !result ? 'Nguồn camera chưa gắn tọa độ.' : 'Video mẫu chưa gắn vị trí tại trường.'} <Link href="/workspace/cameras">Thiết lập</Link></p>
         </section>
         <section className="ct-monitor-route"><div className="ct-section-head"><h2>Lần xuất hiện và đối chiếu</h2>{result ? <Link href="/workspace/journey">Đối chiếu và xác nhận</Link> : null}</div>
+          {reference ? <section className="ct-reference-person" aria-label="Ảnh người đang đối chiếu"><TrackPortrait row={reference} /><div><span>Người tham chiếu · L{reference.track.local_track_id}</span><h3>{reference.camera.name}</h3><p>Áo {reference.track.clothing_colors?.upper?.label ?? 'chưa rõ'} · quần/váy {reference.track.clothing_colors?.lower?.label ?? 'chưa rõ'}</p></div></section> : null}
           {result && journey ? <>
             <div className="ct-route-toolbar">{<label>Đối tượng đang đối chiếu<select value={personKey} onChange={event => { const row = candidates.find(row => row.track.track_key === event.target.value); if (row) selectPerson(row); }}>{candidates.map(row => <option key={row.track.track_key} value={row.track.track_key}>{row.camera.name} · L{row.track.local_track_id}</option>)}</select></label>}<label className="ct-checkbox"><input type="checkbox" checked={showTrail} onChange={event => setShowTrail(event.target.checked)} />Hiển thị vệt di chuyển</label></div>
             <ObservationList className="ct-observation-list">{journey.rows.map(row => <li key={row.track.track_key} data-relationship={row.relationship}><button className="ct-evidence-jump" onClick={() => openEvidence(row)} aria-label={`Xem bằng chứng ${row.camera.name} L${row.track.local_track_id}`}><TrackPortrait row={row} /><span><strong>{row.camera.name}</strong><span className="ct-observation-time">{seconds(row.first)}–{seconds(row.last)}</span><small>{row.relationship === 'candidate' ? 'Đề xuất từ AI · chờ xác nhận' : row.relationship === 'confirmed' ? 'Đã xác nhận' : 'Người tham chiếu'}</small></span><Play size={14} /></button></li>)}</ObservationList>

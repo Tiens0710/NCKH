@@ -220,6 +220,12 @@
   font-size: 13px;
 }
 
+.ct-glass .ct-monitor-actions > .ct-primary {
+  background: var(--ct-ink);
+  border-color: var(--ct-ink);
+  color: var(--ct-panel);
+}
+
 .ct-glass button,
 .ct-glass .ct-button {
   min-height: 36px;
@@ -259,24 +265,8 @@
   outline-color: #24664f;
 }
 
-.ct-glass .ct-monitor-status {
-  min-height: 34px;
-  align-items: center;
-  gap: 8px 20px;
-  padding: 5px 0 9px;
-  border-bottom: 1px solid var(--ct-line);
-  color: #5d6b62;
-  font-size: 12px;
-}
-
-.ct-glass .ct-monitor-status > span + span::before {
-  content: "·";
-  margin-right: 10px;
-  color: #89968d;
-}
-
 .ct-glass .ct-main:has(.ct-console-heading) .ct-monitor-layout {
-  height: calc(100dvh - 208px);
+  height: calc(100dvh - 156px);
   min-height: 480px;
   grid-template-columns: minmax(0, 1fr) 332px;
   align-items: stretch;
@@ -297,13 +287,14 @@
 .ct-glass .ct-monitor-feeds {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .ct-glass .ct-wall-head {
-  min-height: 46px;
-  padding: 8px 12px;
-  gap: 8px 12px;
+  min-height: 58px;
+  justify-content: space-between;
+  padding: 8px 14px;
+  gap: 8px 14px;
   border-bottom: 1px solid var(--ct-line);
 }
 
@@ -312,34 +303,50 @@
   font-size: 14px;
 }
 
-.ct-glass .ct-wall-head > span,
-.ct-glass .ct-wall-source {
-  color: #65736a;
+.ct-wall-title > span {
+  color: var(--ct-muted);
   font-size: 12px;
 }
 
-.ct-glass .ct-wall-head > button {
-  min-height: 30px;
-  padding: 4px 8px;
-  border-color: #cbd4cd;
+.ct-wall-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ct-wall-options { position: relative; }
+
+.ct-glass .ct-wall-options summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 5px 9px;
+  border: 1px solid var(--ct-line);
   border-radius: 4px;
-  background: #fff;
-  color: #315b43;
-  font-size: 12px;
+  list-style: none;
 }
 
-.ct-glass .ct-wall-head .ct-wall-source {
-  margin-left: auto;
-}
+.ct-wall-options summary::-webkit-details-marker { display: none; }
 
-.ct-glass .ct-feed-filters {
-  padding: 8px 12px;
-  gap: 8px;
-  border-bottom: 1px solid #e9eeea;
+.ct-glass .ct-wall-options .ct-feed-filters {
+  position: absolute;
+  z-index: 450;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  width: min(276px, calc(100vw - 44px));
+  padding: 12px;
+  gap: 10px;
+  border: 1px solid var(--ct-line);
+  border-radius: 5px;
+  background: var(--ct-panel);
+  box-shadow: 0 6px 18px #0002;
 }
 
 .ct-glass .ct-feed-filters label {
-  color: #56655b;
+  color: var(--ct-muted);
   font-size: 12px;
 }
 
@@ -349,30 +356,26 @@
   padding: 5px 8px;
 }
 
-.ct-glass .ct-wall-controls {
-  min-height: 42px;
-  padding: 5px 12px;
-  border-bottom: 1px solid #e9eeea;
-}
-
-.ct-glass .ct-wall-controls label {
-  color: #56655b;
-  font-size: 12px;
-}
-
-.ct-glass .ct-wall-controls select {
-  min-height: 30px;
-  padding: 4px 7px;
-}
-
 .ct-glass .ct-camera-wall {
   flex: 1;
   min-height: 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: none;
   grid-auto-rows: minmax(150px, 1fr);
   overflow: auto;
-  padding: 8px;
-  gap: 8px;
+  padding: 6px;
+  gap: 5px;
+  background: #242825;
+}
+
+.ct-glass .ct-camera-wall[data-columns="1"] { grid-template-columns: minmax(0, 1fr); }
+.ct-glass .ct-camera-wall[data-columns] { grid-template-rows: none; }
+
+@media (min-width: 701px) {
+  .ct-glass .ct-camera-wall[data-featured="true"] {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .ct-camera-wall[data-featured="true"] > .ct-camera-tile:first-child { grid-row: span 2; }
 }
 
 .ct-glass .ct-camera-wall[data-columns="3"] {
@@ -740,11 +743,6 @@
     justify-content: space-between;
   }
 
-  .ct-glass .ct-monitor-status {
-    gap: 4px 12px;
-    font-size: 11px;
-  }
-
   .ct-glass .ct-monitor-rail {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -759,14 +757,12 @@
     grid-auto-rows: minmax(180px, auto);
   }
 
-  .ct-glass .ct-feed-filters {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+  .ct-glass .ct-camera-tile:not(:fullscreen) .ct-trail-video {
+    flex: none;
+    aspect-ratio: 16 / 9;
   }
 
-  .ct-glass .ct-wall-head .ct-wall-source {
-    margin-left: 0;
-  }
+  .ct-glass .ct-wall-tools :is(button, select, summary) { min-height: 44px; }
 
   .ct-glass .ct-search-drawer {
     inset: 0;
