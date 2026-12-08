@@ -18,6 +18,7 @@ export type WorkspaceSnapshot = {
 };
 export type JobView = {
   id: string; status: "uploading" | "queued" | "processing" | "completed" | "failed";
+  asset_status?: "rendering" | "ready" | "failed";
   stage: string; progress: number; worker_online: boolean; created_at: number; updated_at: number;
   message?: string; result: PublicDemoResult | null;
 };

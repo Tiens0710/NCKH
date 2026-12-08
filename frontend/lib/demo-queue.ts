@@ -11,6 +11,7 @@ type Input = { name: string; size: number; type: string; camera_id: string; path
 export type Job = {
   id: string; token_hash: string; status: "uploading" | "queued" | "processing" | "completed" | "failed";
   created_at: number; updated_at: number; stage: string; progress: number;
+  asset_status?: "rendering" | "ready" | "failed";
   inputs: Input[]; claim?: string; message?: string;
   sample_id?: string;
 };
@@ -178,6 +179,8 @@ export async function resumeUploadTargets(job: Job) {
 export async function deleteJob(job: Job) {
   if (job.status === "processing" && Date.now() - job.updated_at < 120000)
     throw new QueueError("Đợi AI xử lý xong trước khi xóa.", 409);
+  if (job.asset_status === "rendering" && Date.now() - job.updated_at < 600000)
+    throw new QueueError("Kết quả đã sẵn sàng; đợi video có khung bao được dựng xong rồi hãy xóa.", 409);
   const paths = [`pending/${job.id}.json`, `claims/${job.id}.json`];
   for (const folder of ["inputs", "outputs"]) {
     for (const object of await list(`jobs/${job.id}/${folder}`)) paths.push(`jobs/${job.id}/${folder}/${object.name}`);
@@ -200,8 +203,13 @@ export async function view(job: Job) {
         ? await signed(`jobs/${job.id}/outputs/${camera.camera_id}-raw.mp4`) : undefined,
     })));
   }
+  const assetStatus = job.asset_status === "rendering" && Date.now() - job.updated_at > 600000
+    ? "failed" : job.asset_status;
   return { id: job.id, sample_id: job.sample_id, created_at: job.created_at, updated_at: job.updated_at,
-    status: stalled || expired ? "failed" : job.status, stage: stalled ? "Worker mất kết nối" : expired ? "Phiên chờ đã hết hạn" : job.stage,
+    status: stalled || expired ? "failed" : job.status,
+    stage: stalled ? "Worker mất kết nối" : expired ? "Phiên chờ đã hết hạn" :
+      assetStatus === "failed" && job.asset_status === "rendering" ? "Kết quả đã sẵn sàng; video tải về chưa dựng được" : job.stage,
+    asset_status: assetStatus,
     progress: job.progress, message: stalled ? "Kaggle đã ngừng phản hồi; yêu cầu này không còn tiến triển." : expired ? "Phiên tải quá 1 giờ hoặc chờ xử lý quá 24 giờ. Hãy xóa phiên này và gửi video trong phiên mới." : job.message,
     worker_online: online, result };
 }
@@ -237,7 +245,22 @@ export async function workerAction(body: Record<string, unknown>) {
   const id = String(body.id ?? "");
   if (!/^[0-9a-f-]{36}$/.test(id)) throw new QueueError("Invalid job");
   const job = await read<Job>(`jobs/${id}/state.json`);
-  if (!job || job.status !== "processing" || !matches(String(body.claim ?? ""), job.claim ?? "")) throw new QueueError("Invalid claim", 409);
+  const claimMatches = !!job && matches(String(body.claim ?? ""), job.claim ?? "");
+  if ((body.action === "complete" || body.action === "fail") && job?.status === "completed" && claimMatches)
+    return { ok: true, asset_status: job.asset_status };
+  if (body.action === "assets_ready" || body.action === "assets_failed") {
+    const alreadyApplied = body.action === "assets_ready" ? "ready" : "failed";
+    if (job?.status === "completed" && claimMatches && job.asset_status === alreadyApplied)
+      return { ok: true, asset_status: job.asset_status };
+    if (!job || job.status !== "completed" || !claimMatches || job.asset_status !== "rendering")
+      throw new QueueError("Invalid asset update", 409);
+    job.asset_status = body.action === "assets_ready" ? "ready" : "failed";
+    job.stage = body.action === "assets_ready" ? "Đã xử lý xong" : "Kết quả đã sẵn sàng; video tải về chưa dựng được";
+    job.updated_at = Date.now();
+    await write(`jobs/${id}/state.json`, job);
+    return { ok: true };
+  }
+  if (!job || job.status !== "processing" || !claimMatches) throw new QueueError("Invalid claim", 409);
   if (body.action === "complete") {
     const result = body.result as Record<string, unknown>;
     if (!result || !Array.isArray(result.cameras) || result.cameras.length !== job.inputs.length ||
@@ -249,10 +272,11 @@ export async function workerAction(body: Record<string, unknown>) {
       changes: `${sample.changes ?? ""} Output adds estimated bounding boxes, temporary track IDs and clothing-color labels; no biometric identity verification.` };
     result.cameras = result.cameras.map((camera: { camera_id: string }) => ({ ...camera, ...cameraMetadata(job, camera.camera_id) }));
     const objects = await list(`jobs/${id}/outputs`);
-    if (!job.inputs.every(input => objects.some(object => object.name === `${input.camera_id}.mp4` && (object.metadata?.size ?? 0) > 0)))
-      throw new QueueError("Missing result videos");
+    if (!job.inputs.every(input => objects.some(object => object.name === `${input.camera_id}-raw.mp4` && (object.metadata?.size ?? 0) > 0)))
+      throw new QueueError("Missing raw result videos");
     await write(`jobs/${id}/outputs/result.json`, result);
-    job.status = "completed"; job.progress = 1; job.stage = "Đã xử lý xong";
+    job.status = "completed"; job.progress = 1; job.asset_status = "rendering";
+    job.stage = "Kết quả đã sẵn sàng · đang dựng video có khung bao";
   } else if (body.action === "fail") {
     job.status = "failed"; job.stage = "Xử lý không thành công";
     job.message = String(body.message ?? "Worker failed").slice(0, 300);

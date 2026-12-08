@@ -57,7 +57,7 @@ function HistoryScreen() {
         {result ? <><dl className="ct-key-values"><div><dt>Mô hình phát hiện</dt><dd>{result.detector.name}</dd></div><div><dt>Camera / đoạn theo dõi</dt><dd>{result.cameras.length} / {result.tracks.length}</dd></div><div><dt>Tốc độ toàn luồng</dt><dd>{result.metrics.processing_fps.toFixed(1)} FPS</dd></div><div><dt>Ghi chú đối chiếu</dt><dd>{app.notes.length}</dd></div></dl>
           <button className="ct-button ct-primary" onClick={() => router.push('/workspace/journey')}>Mở hành trình<ArrowRight size={16} /></button>
           <button className="ct-button" onClick={() => downloadJson({ result, reviews: app.notes, cameras: app.data?.cameras }, `campus-trace-${app.jobId}.json`)}><Download size={16} />Tải JSON và ghi chú</button><button className="ct-button" onClick={exportCsv}><Download size={16} />Tải bảng lần xuất hiện CSV</button></> : <p className="ct-muted">Kết quả xuất hiện sau khi phiên xử lý hoàn thành.</p>}
-        <button className="ct-button ct-danger" disabled={busy || app.job.status === 'processing'} onClick={() => void remove()}><Trash2 size={16} />{busy ? 'Đang xóa…' : 'Xóa phiên và video'}</button>
+        <button className="ct-button ct-danger" disabled={busy || app.job.status === 'processing' || app.job.asset_status === 'rendering'} onClick={() => void remove()}><Trash2 size={16} />{busy ? 'Đang xóa…' : 'Xóa phiên và video'}</button>
       </div>}
     </section></div>
     <p className="ct-caption">Video được lưu trong vùng lưu trữ riêng tư. Tệp quyền truy cập không gian cho phép mở lại lịch sử; quyền truy cập tạm thời của từng phiên hết hạn sau 24 giờ. Khi xóa phiên, dữ liệu trên máy chủ sẽ được gỡ bỏ; các tệp đã tải về thiết bị vẫn được giữ nguyên.</p>

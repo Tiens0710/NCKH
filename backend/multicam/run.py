@@ -51,7 +51,8 @@ class ModelCache:
 
 
 def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reserved: bool = False,
-            *, output_root: Path = ROOT, models: ModelCache | None = None) -> int:
+            *, output_root: Path = ROOT, models: ModelCache | None = None,
+            copy_input_media: bool = False) -> int:
     output = output_root / str(UUID(run_id))
     output.mkdir(parents=True, exist_ok=True)
     if (output / "result.json").exists():
@@ -103,7 +104,8 @@ def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reser
         update({"model_loading_seconds": round(loading, 3), "models_reused": reused,
                 "stage": "tracking", "message": None})
         started = time.perf_counter()
-        result = process_experiment(config, output, detector, StrongSORTTracker, update, face_analyzer=face_analyzer)
+        result = process_experiment(config, output, detector, StrongSORTTracker, update,
+                                    face_analyzer=face_analyzer, copy_input_media=copy_input_media)
         update({"status": "completed", "stage": "completed", "progress": 1,
                 "pipeline_seconds": round(time.perf_counter() - started, 3),
                 "completed_at": now(), "track_count": len(result["tracks"]), "link_count": len(result["links"])})
@@ -125,7 +127,9 @@ def serve() -> None:
         manifest = Path(json.loads(line)["manifest"])
         run_id = manifest.parent.name
         root = manifest.parent / "runs"
-        code = execute(run_id, manifest, output_root=root, models=models)
+        # Remote uploads already normalize every clip to browser-ready H.264.
+        # Copy those bytes instead of encoding the same video again frame by frame.
+        code = execute(run_id, manifest, output_root=root, models=models, copy_input_media=True)
         # This marker is written only after the pipeline has released its lock.
         write_json(root / run_id / "exit.json", {"code": code})
         if code:

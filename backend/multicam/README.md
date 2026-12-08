@@ -25,6 +25,16 @@ appearance vectors stay excluded. The web applies the same BM25 settings and
 shows its score under match details. Retrieval works on saved results without
 requesting another GPU inference job.
 
+## Faster result delivery
+
+The public worker uploads raw normalized clips and sanitized detection JSON first,
+then marks the web result ready. The browser draws bounding boxes from those frames
+over the raw clips, so it does not wait for a second video encode. Annotated MP4s
+and the overview are rendered and uploaded afterward; deleting a session is paused
+while these optional downloads are being prepared. Files are streamed individually
+instead of being copied through a compressed ZIP. In public-worker mode, the
+already normalized H.264 source is copied as-is rather than encoded a second time.
+
 The generated notebook starts one background worker and has separate progress,
 ranking, and explicit stop cells. It checks the PID command before starting or
 stopping, preventing duplicate workers on cell reruns. Do not rerun setup or

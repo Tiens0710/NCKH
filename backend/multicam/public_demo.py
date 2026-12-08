@@ -7,8 +7,8 @@ from .face import public_face_summary
 from .ranking import build_search_index
 
 
-def export_public_demo(result: dict, output: Path, source: dict | None = None) -> Path:
-    """Only include viewer data, rendered clips and overview; never worker files."""
+def build_public_demo_result(result: dict, source: dict | None = None) -> dict:
+    """Build the sanitized viewer JSON independently from its optional media files."""
     camera_keys = ("camera_id", "name", "width", "height", "fps", "duration_seconds",
                    "timeline_start_seconds", "frames_sampled", "frames")
     track_keys = ("track_key", "camera_id", "local_track_id", "global_person_id",
@@ -24,7 +24,6 @@ def export_public_demo(result: dict, output: Path, source: dict | None = None) -
     payload["config"] = {key: result["config"][key] for key in ("frame_stride", "detection_threshold", "match_threshold")}
     payload["source"] = source or {"name": "MARS", "url": "https://zheng-lab.cecs.anu.edu.au/Project/project_mars.html"}
     payload["cameras"], payload["tracks"] = [], []
-    assets = []
     for camera in result["cameras"]:
         item = {key: camera[key] for key in camera_keys}
         for key in ("timeline_known", "location", "source_kind"):
@@ -32,9 +31,7 @@ def export_public_demo(result: dict, output: Path, source: dict | None = None) -
                 item[key] = camera[key]
         item["media_path"] = f"{camera['camera_id']}.mp4"
         payload["cameras"].append(item)
-        assets.append((output / camera["annotated_media_path"], item["media_path"]))
         item["raw_media_path"] = f"{camera['camera_id']}-raw.mp4"
-        assets.append((output / camera["media_path"], item["raw_media_path"]))
     for track in result["tracks"]:
         item = {key: track[key] for key in track_keys if key in track}
         if "face" in track:
@@ -43,10 +40,17 @@ def export_public_demo(result: dict, output: Path, source: dict | None = None) -
             item["association_method"] = track["association_method"]
         payload["tracks"].append(item)
     payload["search_index"] = build_search_index(payload["tracks"])
+    return payload
+
+
+def export_public_demo(result: dict, output: Path, source: dict | None = None) -> Path:
+    """Build a portable ZIP after all annotated media is ready."""
+    payload = build_public_demo_result(result, source)
     target = output / "public-demo.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("result.json", json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2))
-        for path, name in assets:
-            archive.write(path, name)
+        for private_camera, camera in zip(result["cameras"], payload["cameras"], strict=True):
+            archive.write(output / private_camera["annotated_media_path"], camera["media_path"])
+            archive.write(output / private_camera["media_path"], camera["raw_media_path"])
         archive.write(output / "previews" / "clothing-overview.jpg", "overview.jpg")
     return target

@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import sys
 import time
-import zipfile
 from pathlib import Path
 from uuid import UUID
 
@@ -18,7 +17,7 @@ MAX_VIDEO_EDGE = 1280
 MAX_VIDEO_FPS = 10
 MAX_VIDEO_SECONDS = 30
 STAGES = {"preparing": "Chuẩn bị video", "loading_models": "Đang nạp RF-DETR", "loading_faces": "Đang nạp RetinaFace + AdaFace",
-          "tracking": "Phát hiện người và tracking", "completed": "Đang dựng video kết quả"}
+          "tracking": "Phát hiện người và tracking", "completed": "Đang lưu kết quả nhận diện"}
 
 
 class RemoteAPIError(RuntimeError):
@@ -159,9 +158,17 @@ class RemoteWorker:
                     if count > MAX_BYTES: raise ValueError("Video vượt 48 MB")
                     stream.write(chunk)
 
+    def upload_file(self, path: Path, url: str, content_type: str):
+        """Stream one already-rendered asset directly; avoid ZIP copies and full-file RAM reads."""
+        with path.open("rb") as stream:
+            response = self.client.put(url, content=stream, headers={"Content-Type": content_type},
+                                       timeout=httpx.Timeout(120, connect=10))
+        if not response.is_success:
+            raise RuntimeError("Không lưu được tệp kết quả")
+
     def process(self, job):
         from .report import render_overview, render_videos
-        from .public_demo import export_public_demo
+        from .public_demo import build_public_demo_result
         identifier = str(UUID(job["id"]))
         workspace = self.root / identifier
         workspace.mkdir(exist_ok=False)
@@ -169,6 +176,9 @@ class RemoteWorker:
         started = time.monotonic()
         pipeline_started = False
         pipeline_finished = False
+        job_completed = False
+        ready_at = None
+        render_upload_seconds = 0.0
         try:
             cameras = []
             for index, item in enumerate(job["inputs"]):
@@ -197,46 +207,80 @@ class RemoteWorker:
             pipeline_started = True
             state = self.run_pipeline(manifest, output, context, started + 600)
             pipeline_finished = True
-            inferred = time.monotonic()
             self.api("progress", **context, stage="Dựng video có khung bao và ID", progress=0.9)
             result = json.loads((output / "result.json").read_text())
             apply_capture_metadata(result, job)
-            render_videos(result, output)
-            # Bound contact-sheet memory for crowded clips; full track data stays in JSON.
-            render_overview({**result, "tracks": result["tracks"][:12]}, output)
-            archive_path = export_public_demo(result, output, job.get("source", {"name": "Video khách tải lên", "url": ""}))
-            rendered = time.monotonic()
-            with zipfile.ZipFile(archive_path) as archive:
-                payload = json.loads(archive.read("result.json"))
-                # Keep the sanitized JSON for ranking inspection after temporary
-                # videos are removed. Never retain internal biometric templates here.
-                results = self.root / "results"
-                results.mkdir(exist_ok=True)
-                retained = results / f"{identifier}.json"
-                pending = retained.with_suffix(".tmp")
-                pending.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-                pending.replace(retained)
-                LOG.info("%s | search index ready: %s tracks | %s", identifier[:8], len(payload["tracks"]), retained)
-                for item in job["outputs"]:
-                    data = archive.read(item["name"])
-                    response = self.client.put(item["url"], content=data,
-                                               headers={"Content-Type": "image/jpeg" if item["name"].endswith("jpg") else "video/mp4"})
-                    if not response.is_success: raise RuntimeError("Không lưu được kết quả")
-                self.api("complete", **context, result=payload)
+            payload = build_public_demo_result(
+                result, job.get("source", {"name": "Video khách tải lên", "url": ""}))
+            outputs = {item["name"]: item["url"] for item in job["outputs"]}
+            for camera in result["cameras"]:
+                self.upload_file(output / camera["media_path"], outputs[f"{camera['camera_id']}-raw.mp4"], "video/mp4")
+            # Publish searchable JSON and raw clips first. The web draws boxes from
+            # this JSON over the raw video, so inference is useful before MP4 rendering.
+            results = self.root / "results"
+            results.mkdir(exist_ok=True)
+            retained = results / f"{identifier}.json"
+            pending = retained.with_suffix(".tmp")
+            pending.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            pending.replace(retained)
+            LOG.info("%s | search index ready: %s tracks | %s", identifier[:8], len(payload["tracks"]), retained)
+            self.api("complete", **context, result=payload)
+            job_completed = True
+            ready_at = time.monotonic()
+            LOG.info("%s results ready on web: %s tracks", identifier[:8], len(result["tracks"]))
+
+            # Keep downloadable annotated MP4s, but render and upload them after the
+            # browser result is available. These files are already compressed, so no ZIP.
+            render_started = time.monotonic()
+            try:
+                render_videos(result, output)
+                render_overview({**result, "tracks": result["tracks"][:12]}, output)
+                for camera in result["cameras"]:
+                    self.upload_file(output / camera["annotated_media_path"], outputs[f"{camera['camera_id']}.mp4"], "video/mp4")
+                self.upload_file(output / "previews" / "clothing-overview.jpg", outputs["overview.jpg"], "image/jpeg")
+                self.api("assets_ready", **context)
+            except Exception:
+                render_upload_seconds = time.monotonic() - render_started
+                LOG.exception("%s | annotated files failed after web results were ready", identifier[:8])
+                try:
+                    self.api("assets_failed", **context)
+                except Exception:
+                    LOG.warning("%s | could not update optional asset status", identifier[:8])
+            else:
+                render_upload_seconds = time.monotonic() - render_started
+                LOG.info("%s | annotated MP4s and overview ready", identifier[:8])
             LOG.info("%s completed: %s tracks", identifier[:8], len(result["tracks"]))
             LOG.info(
                 "%s timing | prepare=%.2fs | models=%.3fs reused=%s | pipeline=%.2fs | "
-                "render/export=%.2fs | upload/commit=%.2fs | total=%.2fs",
+                "result_ready=%.2fs | annotated_render_upload=%.2fs | total=%.2fs",
                 identifier[:8], prepared - started, state["model_loading_seconds"], state["models_reused"],
-                state["pipeline_seconds"], rendered - inferred, time.monotonic() - rendered,
-                time.monotonic() - started,
+                state["pipeline_seconds"], (ready_at or time.monotonic()) - started,
+                render_upload_seconds, time.monotonic() - started,
             )
         except KeyboardInterrupt:
-            self.api("fail", **context, message="Worker đã được dừng")
+            if job_completed:
+                try: self.api("assets_failed", **context)
+                except Exception: LOG.warning("%s | could not update optional asset status", identifier[:8])
+            else:
+                try: self.api("fail", **context, message="Worker đã được dừng")
+                except Exception: LOG.warning("%s | could not publish the stopped state", identifier[:8])
             raise
         except Exception as error:
             LOG.error("%s failed: %s", identifier[:8], type(error).__name__)
-            self.api("fail", **context, message=str(error)[:250] if not isinstance(error, httpx.HTTPError) else "Lỗi truyền dữ liệu")
+            if job_completed:
+                try:
+                    self.api("assets_failed", **context)
+                except Exception:
+                    LOG.warning("%s | could not update optional asset status", identifier[:8])
+                LOG.warning("%s | web result remains available", identifier[:8])
+                LOG.info("%s timing | result_ready=%.2fs | annotated_render_upload=%.2fs | total=%.2fs",
+                         identifier[:8], (ready_at or time.monotonic()) - started,
+                         render_upload_seconds, time.monotonic() - started)
+            else:
+                try:
+                    self.api("fail", **context, message=str(error)[:250] if not isinstance(error, httpx.HTTPError) else "Lỗi truyền dữ liệu")
+                except Exception:
+                    LOG.warning("%s | could not publish the failed state", identifier[:8])
         finally:
             if pipeline_started and not pipeline_finished:
                 self.stop_pipeline()

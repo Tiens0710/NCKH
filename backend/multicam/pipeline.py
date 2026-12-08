@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Callable, Protocol
@@ -45,7 +46,7 @@ def sha256(path: Path) -> str:
 def process_experiment(config: PipelineConfig, output: Path, detector: Detector,
                        tracker_factory: Callable[[float], Tracker],
                        progress: Callable[[dict], None] = lambda state: None,
-                       face_analyzer=None) -> dict:
+                       face_analyzer=None, copy_input_media: bool = False) -> dict:
     if config.face_enabled and face_analyzer is None:
         raise ValueError("Face analysis enabled but the RetinaFace/AdaFace adapter was not loaded")
     face_sampler = FaceSampler(config, face_analyzer) if config.face_enabled else None
@@ -71,13 +72,17 @@ def process_experiment(config: PipelineConfig, output: Path, detector: Detector,
         try:
             tracker = tracker_factory(fps / config.frame_stride)
             media_path = output / "media" / f"{source.camera_id}.mp4"
-            writer = H264Writer(media_path, fps, width, height)
+            if copy_input_media:
+                shutil.copyfile(source.video_path, media_path)
+            else:
+                writer = H264Writer(media_path, fps, width, height)
             index = 0
             while True:
                 ok, image = capture.read()
                 if not ok:
                     break
-                writer.write(image)
+                if writer is not None:
+                    writer.write(image)
                 if index % config.frame_stride:
                     index += 1
                     continue
