@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Camera, ChevronDown, Download, MapPinned, Menu, Search, Video, X, History, ScanLine, Settings2, FileText, Users, BarChart3, Bell, Moon, Sun } from "lucide-react";
+import { Building2, Camera, ChevronDown, Download, MapPinned, Menu, Search, Video, X, History, Settings2, FileText, Users, BarChart3, Bell, Moon, Sun } from "lucide-react";
 import { VIEW_NAMES, type WorkspaceView } from "@/lib/workspace-types";
 import { downloadJson, useWorkspace } from "./WorkspaceProvider";
 import { Modal } from "./Modal";
@@ -37,7 +37,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   return <div className={`ct-app ct-operator ct-glass${dark ? " ct-dark" : ""}`}>
     <a className="ct-skip" href="#main-content">Đến nội dung chính</a>
     <header className="ct-header"><div className="ct-header-inner">
-      <Link href="/workspace" className="ct-brand"><ScanLine size={24} strokeWidth={1.6} /><span>Campus Trace<small>Đại học Cần Thơ</small></span></Link>
+      <Link href="/workspace" className="ct-brand"><Building2 size={22} strokeWidth={1.7} /><span>Campus Trace<small>Đại học Cần Thơ</small></span></Link>
       <div className="ct-header-actions"><button className="ct-theme-toggle" aria-label={dark ? "Chuyển giao diện sáng" : "Chuyển giao diện tối"} onClick={toggleTheme}>{dark ? <Sun size={17}/> : <Moon size={17}/>}</button><Link className="ct-notifications" href="/workspace/incidents" aria-label={`Sự kiện cần đối chiếu: ${app.operations.incidents.filter(i=>i.status!=="closed").length}`}><Bell size={17}/><span>{app.operations.incidents.filter(i=>i.status!=="closed").length}</span></Link><span className="ct-gpu" role="status"><i className={app.online ? "online" : ""} />{app.online === null ? "Đang kiểm tra kết nối" : app.online ? "Máy chủ AI sẵn sàng" : "Máy chủ AI chưa kết nối"}</span>
         <button className="ct-workspace-switch" onClick={() => setSettings(true)}><span>{app.data?.name ?? "Không gian làm việc"}</span><ChevronDown size={14} /></button>
         <button className="ct-mobile-menu" aria-label={menu ? "Đóng điều hướng" : "Mở điều hướng"} aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? <X /> : <Menu />}</button></div>
