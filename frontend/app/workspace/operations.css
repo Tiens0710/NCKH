@@ -84,3 +84,38 @@
 .ct-dark.ct-glass .ct-brand > svg { color:#a1dbc3; }
 @media(max-width:900px) { .ct-subject-bar { display:grid; grid-template-columns:54px minmax(0,1fr); align-items:start; } .ct-subject-bar > label { grid-column:1/-1; width:100%; max-width:none; } .ct-subject-count { grid-column:1/-1; max-width:none; } }
 @media(max-width:600px) { .ct-ops-bars > div:nth-child(even) > small { visibility:hidden; } }
+
+/* Surveillance console: keep every feed visible beside the campus map. */
+.ct-monitor-status { display:flex; flex-wrap:wrap; gap:8px 22px; font-size:12px; color:var(--ct-muted); }
+.ct-wall-controls { display:flex; align-items:center; gap:12px; padding:8px 12px; border-bottom:1px solid var(--ct-line); }
+.ct-wall-controls label { display:flex; align-items:center; gap:8px; font-size:12px; }
+.ct-wall-controls select { width:auto; padding:6px; }
+.ct-wall-controls a { margin-left:auto; font-size:12px; }
+.ct-glass .ct-camera-wall { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.ct-glass .ct-camera-wall[data-columns="3"] { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.ct-glass .ct-camera-wall[data-columns="4"] { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.ct-glass .ct-camera-tile { border-radius:3px; display:flex; flex-direction:column; min-height:0; }
+.ct-glass .ct-camera-tile .ct-trail-video { flex:1; min-height:0; aspect-ratio:auto; }
+.ct-glass .ct-camera-tile video { width:100%; height:100%; min-height:0; object-fit:contain; aspect-ratio:auto; }
+.ct-glass .ct-camera-tile .ct-feed-heading { flex:none; height:30px; }
+.ct-glass .ct-camera-tile:fullscreen .ct-trail-video { flex:1; }
+@media(min-width:1101px) {
+ .ct-glass .ct-main:has(.ct-console-heading) { padding:16px; gap:10px; }
+ .ct-glass .ct-console-heading h1 { font-size:20px; }
+ .ct-glass .ct-main:has(.ct-console-heading) .ct-monitor-layout { height:calc(100dvh - 238px); min-height:440px; align-items:stretch; grid-template-columns:minmax(0,1fr) 310px; gap:12px; }
+ .ct-glass .ct-monitor-feeds { display:flex; flex-direction:column; border-radius:6px; }
+ .ct-glass .ct-wall-head { padding:8px 12px; flex-wrap:wrap; }
+ .ct-glass .ct-feed-filters { padding:8px 12px; }
+ .ct-glass .ct-feed-filters input,.ct-glass .ct-feed-filters select { padding:6px 9px; }
+ .ct-glass .ct-camera-wall { flex:1; min-height:0; grid-auto-rows:minmax(0,1fr); overflow:auto; padding:6px; gap:4px; }
+ .ct-glass .ct-camera-wall[data-columns="2"] { grid-template-rows:repeat(2,minmax(0,1fr)); }
+ .ct-glass .ct-camera-wall[data-columns="3"] { grid-template-rows:repeat(3,minmax(0,1fr)); }
+ .ct-glass .ct-camera-wall[data-columns="4"] { grid-template-rows:repeat(4,minmax(0,1fr)); }
+ .ct-glass .ct-wall-footer { padding:7px 12px; font-size:11px; }
+ .ct-glass .ct-source-credit { padding:0 12px 6px; }
+ .ct-glass .ct-monitor-rail { overflow:auto; gap:10px; }
+ .ct-glass .ct-monitor-map,.ct-glass .ct-monitor-route { padding:12px; border-radius:6px; }
+ .ct-glass .ct-monitor-map .ct-campus-map { height:230px; }
+}
+@media(max-width:1100px) { .ct-glass .ct-camera-tile .ct-trail-video { aspect-ratio:16/9; } }
+@media(max-width:600px) { .ct-glass .ct-camera-wall[data-columns] { grid-template-columns:1fr; } .ct-wall-controls { flex-wrap:wrap; } }
