@@ -119,6 +119,13 @@ log_path = ROOT / 'worker.log'
 if log_path.exists():
     with log_path.open(errors='replace') as stream:
         print(''.join(deque(stream, maxlen=18)))
+    with log_path.open(errors='replace') as stream:
+        timings = deque((line for line in stream if ' timing | ' in line), maxlen=5)
+    if timings:
+        print('Recent job timings (reused=True means models stayed loaded):')
+        print(''.join(timings))
+if (ROOT / 'pipeline.log').exists():
+    print('Pipeline diagnostics:', ROOT / 'pipeline.log')
 paths = sorted((ROOT / 'results').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
 print('Retained result JSONs:', len(paths))
 for path in paths[:5]: print(path.name)

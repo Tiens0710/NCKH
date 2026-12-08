@@ -92,6 +92,49 @@ class RemoteWorker:
         # Never enable httpx DEBUG logging: signed upload/download URLs are capabilities.
         self.client = httpx.Client(timeout=30, follow_redirects=False)
         self.headers = {"Authorization": f"Bearer {token}"}
+        self.child = None
+
+    def stop_pipeline(self):
+        if self.child is not None:
+            if self.child.poll() is None:
+                self.child.kill()
+            self.child.wait()
+            self.child.stdin.close()
+            self.child = None
+
+    def run_pipeline(self, manifest, output, context, deadline):
+        if self.child is None or self.child.poll() is not None:
+            self.stop_pipeline()
+            log = self.root / "pipeline.log"
+            with log.open("a", encoding="utf-8") as stream:
+                self.child = subprocess.Popen(
+                    [sys.executable, "-u", "-m", "backend.multicam.run", "--serve"],
+                    stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8",
+                )
+        self.child.stdin.write(json.dumps({"manifest": str(manifest)}) + "\n")
+        self.child.stdin.flush()
+        marker = output / "exit.json"
+        status = output / "status.json"
+        next_report = 0
+        while not marker.is_file():
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError("Quá 10 phút xử lý; đã dừng để tránh treo")
+            if self.child.poll() is not None:
+                raise RuntimeError("Tiến trình AI đã ngừng; xem pipeline.log trên Kaggle")
+            if now >= next_report:
+                state = json.loads(status.read_text(encoding="utf-8")) if status.is_file() else {}
+                stage = state.get("stage", "starting")
+                progress = state.get("progress", 0)
+                self.api("progress", **context, stage=STAGES.get(stage, "Đang xử lý video"),
+                         progress=0.05 + 0.8 * progress)
+                LOG.info("%s | %s | %.0f%%", context["id"][:8], stage, 100 * progress)
+                next_report = now + 5
+            time.sleep(0.2)
+        if json.loads(marker.read_text(encoding="utf-8"))["code"]:
+            raise RuntimeError("Pipeline AI thất bại; xem pipeline.log trên Kaggle")
+        return json.loads(status.read_text(encoding="utf-8"))
 
     def api(self, action, **fields):
         status = None
@@ -124,7 +167,8 @@ class RemoteWorker:
         workspace.mkdir(exist_ok=False)
         context = {"id": identifier, "claim": job["claim"]}
         started = time.monotonic()
-        child = None
+        pipeline_started = False
+        pipeline_finished = False
         try:
             cameras = []
             for index, item in enumerate(job["inputs"]):
@@ -144,26 +188,16 @@ class RemoteWorker:
                                            "inference_resolution": 768, "detection_threshold": 0.4,
                                            "simulation": job.get("simulation", True),
                                            "face_enabled": face_enabled, "face_checkpoint": face_checkpoint,
-                                           "provenance": job.get("provenance", "Guest-provided camera simulation; first 30 seconds")}))
+                                           "provenance": job.get("provenance", "Guest-provided camera simulation; first 30 seconds")}),
+                                encoding="utf-8")
             output_root = workspace / "runs"
             output_root.mkdir()
-            env = {**os.environ, "MULTICAM_OUTPUT_ROOT": str(output_root), "PYTHONUNBUFFERED": "1"}
-            with (workspace / "worker.log").open("w") as log:
-                child = subprocess.Popen([sys.executable, "-u", "-m", "backend.multicam.run", "--manifest", str(manifest),
-                                          "--run-id", identifier], env=env, stdout=log, stderr=subprocess.STDOUT)
-                output = output_root / identifier
-                while child.poll() is None:
-                    if time.monotonic() - started > 600:
-                        child.kill(); child.wait(); raise TimeoutError("Quá 10 phút xử lý; đã dừng để tránh treo")
-                    state_path = output / "status.json"
-                    state = json.loads(state_path.read_text()) if state_path.exists() else {}
-                    self.api("progress", **context, stage=STAGES.get(state.get("stage"), "Đang xử lý video"),
-                             progress=0.05 + 0.8 * state.get("progress", 0))
-                    LOG.info("%s | %s | %.0f%%", identifier[:8], state.get("stage", "starting"), 100 * state.get("progress", 0))
-                    time.sleep(5)
-            if child.returncode:
-                LOG.error("Local diagnostics: %s", workspace / "worker.log")
-                raise RuntimeError("Pipeline AI thất bại; quản trị viên có thể xem worker.log trên Kaggle")
+            output = output_root / identifier
+            prepared = time.monotonic()
+            pipeline_started = True
+            state = self.run_pipeline(manifest, output, context, started + 600)
+            pipeline_finished = True
+            inferred = time.monotonic()
             self.api("progress", **context, stage="Dựng video có khung bao và ID", progress=0.9)
             result = json.loads((output / "result.json").read_text())
             apply_capture_metadata(result, job)
@@ -171,6 +205,7 @@ class RemoteWorker:
             # Bound contact-sheet memory for crowded clips; full track data stays in JSON.
             render_overview({**result, "tracks": result["tracks"][:12]}, output)
             archive_path = export_public_demo(result, output, job.get("source", {"name": "Video khách tải lên", "url": ""}))
+            rendered = time.monotonic()
             with zipfile.ZipFile(archive_path) as archive:
                 payload = json.loads(archive.read("result.json"))
                 # Keep the sanitized JSON for ranking inspection after temporary
@@ -189,6 +224,13 @@ class RemoteWorker:
                     if not response.is_success: raise RuntimeError("Không lưu được kết quả")
                 self.api("complete", **context, result=payload)
             LOG.info("%s completed: %s tracks", identifier[:8], len(result["tracks"]))
+            LOG.info(
+                "%s timing | prepare=%.2fs | models=%.3fs reused=%s | pipeline=%.2fs | "
+                "render/export=%.2fs | upload/commit=%.2fs | total=%.2fs",
+                identifier[:8], prepared - started, state["model_loading_seconds"], state["models_reused"],
+                state["pipeline_seconds"], rendered - inferred, time.monotonic() - rendered,
+                time.monotonic() - started,
+            )
         except KeyboardInterrupt:
             self.api("fail", **context, message="Worker đã được dừng")
             raise
@@ -196,11 +238,8 @@ class RemoteWorker:
             LOG.error("%s failed: %s", identifier[:8], type(error).__name__)
             self.api("fail", **context, message=str(error)[:250] if not isinstance(error, httpx.HTTPError) else "Lỗi truyền dữ liệu")
         finally:
-            if child and child.poll() is None: child.kill(); child.wait()
-            if (workspace / "worker.log").is_file():
-                logs = self.root / "diagnostics"
-                logs.mkdir(exist_ok=True)
-                shutil.copyfile(workspace / "worker.log", logs / f"{identifier}.log")
+            if pipeline_started and not pipeline_finished:
+                self.stop_pipeline()
             # Exact per-job temporary directory, never the shared workspace/root.
             if workspace.parent == self.root and workspace.name == identifier:
                 shutil.rmtree(workspace)
@@ -225,4 +264,5 @@ class RemoteWorker:
                         last_idle = time.monotonic()
                     time.sleep(5)
         finally:
+            self.stop_pipeline()
             self.client.close()

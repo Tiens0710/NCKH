@@ -1,5 +1,6 @@
 """CLI worker: python -m backend.multicam.run --demo [--run-id UUID]."""
 import argparse
+import json
 import logging
 import os
 import signal
@@ -18,12 +19,44 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reserved: bool = False) -> int:
-    output = ROOT / str(UUID(run_id))
+class ModelCache:
+    """One model bundle per process. Trackers are constructed by the pipeline."""
+
+    def __init__(self) -> None:
+        self.key = None
+        self.models = None
+
+    def load(self, config: PipelineConfig, update):
+        detector_settings = (config.device, config.checkpoint, config.inference_resolution)
+        face_settings = tuple(
+            (name, value) for name, value in config.model_dump().items() if name.startswith("face_")
+        )
+        key = (detector_settings, face_settings)
+        if self.key == key and self.models is not None:
+            return (*self.models, True)
+
+        from .adapters import RFDETRDetector
+
+        self.models = None
+        self.key = None
+        detector = RFDETRDetector(*detector_settings)
+        face_analyzer = None
+        if config.face_enabled:
+            update({"stage": "loading_faces", "message": "Loading RetinaFace + AdaFace"})
+            from .face_models import RetinaFaceAdaFace
+            face_analyzer = RetinaFaceAdaFace(config)
+        self.models = (detector, face_analyzer)
+        self.key = key
+        return detector, face_analyzer, False
+
+
+def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reserved: bool = False,
+            *, output_root: Path = ROOT, models: ModelCache | None = None) -> int:
+    output = output_root / str(UUID(run_id))
     output.mkdir(parents=True, exist_ok=True)
     if (output / "result.json").exists():
         raise FileExistsError("This run already has a result; use a new run ID")
-    lock = ROOT / "active.lock"
+    lock = output_root / "active.lock"
     if reserved:
         if not lock.is_file() or lock.read_text().strip() != run_id:
             raise RuntimeError("Invalid worker reservation")
@@ -61,20 +94,18 @@ def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reser
         config = PipelineConfig.from_manifest(manifest)
         write_json(output / "manifest.json", config.model_dump(mode="json"))
         update({"stage": "loading_models", "message": "Loading RF-DETR weights; first launch may download model files."})
-        from .adapters import RFDETRDetector, StrongSORTTracker
+        from .adapters import StrongSORTTracker
         from .pipeline import process_experiment
 
         started = time.perf_counter()
-        detector = RFDETRDetector(config.device, config.checkpoint, config.inference_resolution)
-        face_analyzer = None
-        if config.face_enabled:
-            update({"stage": "loading_faces", "message": "Loading RetinaFace + AdaFace"})
-            from .face_models import RetinaFaceAdaFace
-            face_analyzer = RetinaFaceAdaFace(config)
+        detector, face_analyzer, reused = (models or ModelCache()).load(config, update)
         loading = time.perf_counter() - started
-        update({"model_loading_seconds": round(loading, 3), "stage": "tracking", "message": None})
+        update({"model_loading_seconds": round(loading, 3), "models_reused": reused,
+                "stage": "tracking", "message": None})
+        started = time.perf_counter()
         result = process_experiment(config, output, detector, StrongSORTTracker, update, face_analyzer=face_analyzer)
         update({"status": "completed", "stage": "completed", "progress": 1,
+                "pipeline_seconds": round(time.perf_counter() - started, 3),
                 "completed_at": now(), "track_count": len(result["tracks"]), "link_count": len(result["links"])})
         return 0
     except BaseException as error:
@@ -88,16 +119,33 @@ def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reser
             lock.unlink()
 
 
+def serve() -> None:
+    models = ModelCache()
+    for line in sys.stdin:
+        manifest = Path(json.loads(line)["manifest"])
+        run_id = manifest.parent.name
+        root = manifest.parent / "runs"
+        code = execute(run_id, manifest, output_root=root, models=models)
+        # This marker is written only after the pipeline has released its lock.
+        write_json(root / run_id / "exit.json", {"code": code})
+        if code:
+            break
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="RF-DETR / StrongSORT multi-camera simulation")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--demo", action="store_true")
     source.add_argument("--manifest", type=Path)
+    source.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--run-id", default=str(uuid4()))
     parser.add_argument("--reserved", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt("Worker stopped")))
+    if args.serve:
+        serve()
+        return
     logging.info("Run %s → %s", args.run_id, ROOT / args.run_id)
     sys.exit(execute(args.run_id, args.manifest, args.demo, args.reserved))
 
