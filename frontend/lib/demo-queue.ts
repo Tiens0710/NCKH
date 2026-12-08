@@ -22,8 +22,12 @@ function config() {
 }
 async function storage(path: string, init: RequestInit = {}) {
   const { url, key } = config();
-  return fetch(url + path, { ...init, cache: "no-store", signal: AbortSignal.timeout(20000),
-    headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...init.headers } });
+  try {
+    return await fetch(url + path, { ...init, cache: "no-store", signal: AbortSignal.timeout(20000),
+      headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...init.headers } });
+  } catch {
+    throw new QueueError("Không kết nối được Supabase. Hãy kiểm tra trạng thái dự án hoặc thử lại khi database khởi động xong.", 503);
+  }
 }
 async function checked(response: Response) {
   if (!response.ok) throw new QueueError("Không truy cập được kho lưu trữ. Vui lòng thử lại.", 503);

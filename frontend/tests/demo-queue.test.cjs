@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function fixture() {
+function fixture(fetchOverride) {
   const objects = new Map();
   const output = { exports: {} };
   const source = ts.transpileModule(fs.readFileSync('lib/demo-queue.ts', 'utf8'), {
@@ -43,11 +43,16 @@ function fixture() {
       return require(name);
     },
     process: { env: { SUPABASE_URL: 'https://storage.test', SUPABASE_SECRET_KEY: 'test-admin', MULTICAM_WORKER_TOKEN: 'test-worker' } },
-    fetch: fetchMock, Response, Request, AbortSignal, Buffer, console });
+    fetch: fetchOverride ?? fetchMock, Response, Request, AbortSignal, Buffer, console });
   return { queue: output.exports, objects };
 }
 const guest = token => new Request('https://demo.test/api/demo/jobs', { headers: { authorization: `Bearer ${token}`, 'x-vercel-forwarded-for': '192.0.2.1' } });
 const files = [{ name: 'one.mp4', size: 1000 }, { name: 'two.mp4', size: 2000 }];
+
+test('storage DNS failure is a readable 503 without leaking credentials', async () => {
+  const { queue } = fixture(async () => { throw new TypeError('fetch failed: test-admin'); });
+  await assert.rejects(queue.heartbeat(), error => error.status === 503 && !error.message.includes('test-admin'));
+});
 
 test('recording metadata survives queue and view without guessed times or positions', async () => {
   const { queue, objects } = fixture();
