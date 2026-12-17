@@ -94,7 +94,13 @@ def mat_strings(value):
 
 def prw_roster(root, split):
     key = "img_index_train" if split == "train" else "img_index_test"
-    payload = loadmat(Path(root) / f"frame_{split}.mat", squeeze_me=True)
+    root = Path(root)
+    mat_name = f"frame_{split}.mat"
+    matches = [path for path in root.iterdir()
+               if path.is_file() and path.name.casefold() == mat_name.casefold()]
+    if len(matches) != 1:
+        raise FileNotFoundError(f"PRW: expected one {mat_name} directly inside {root}; found {matches}")
+    payload = loadmat(matches[0], squeeze_me=True)
     if key not in payload:
         raise ValueError(f"PRW frame_{split}.mat: missing {key}; inspect the original archive")
     names = mat_strings(payload[key])
@@ -125,6 +131,14 @@ def group_split(groups, fractions=(.7, .15, .15), seed=42):
 def prw_records(root, seed=42):
     root = Path(root).resolve()
     train, test = prw_roster(root, "train"), prw_roster(root, "test")
+    child_dirs = {path.name.casefold(): path for path in root.iterdir() if path.is_dir()}
+    frames_dir = child_dirs.get("frames")
+    annotations_dir = child_dirs.get("annotations")
+    if frames_dir is None or annotations_dir is None:
+        raise FileNotFoundError(
+            f"PRW root {root} must contain frames/ and annotations/; found "
+            f"{sorted(path.name for path in root.iterdir())[:30]}"
+        )
     if set(train) & set(test):
         raise ValueError("PRW official train/test contain overlapping image names")
     # Hold out complete camera/session groups from the official training roster.
@@ -132,11 +146,11 @@ def prw_records(root, seed=42):
     records = []
     for roster, official in ((train, "train"), (test, "test")):
         for name in roster:
-            image = root / "frames" / name
+            image = frames_dir / name
             if not image.is_file():
                 raise FileNotFoundError(image)
-            candidates = [root / "annotations" / (name + ".mat"),
-                          root / "annotations" / (Path(name).stem + ".mat")]
+            candidates = [annotations_dir / (name + ".mat"),
+                          annotations_dir / (Path(name).stem + ".mat")]
             candidates = [p for p in candidates if p.is_file()]
             if len(candidates) != 1:
                 raise FileNotFoundError(f"PRW: expected one annotation for {name}, found {candidates}")
@@ -265,30 +279,245 @@ def pdestre_records(root, stride=30, max_frames_per_video=250, seed=42,
     return records
 
 
-def discover(input_root, prw_root=None, pdestre_root=None):
+def pdestre_coco_records(root):
+    """Load a pre-sampled, person-only P-DESTRE COCO pilot without identity labels."""
+    root = Path(root).resolve()
+    marker = root / "p-destre-pilot-manifest.json"
+    if not marker.is_file():
+        raise FileNotFoundError(f"Missing P-DESTRE pilot manifest: {marker}")
+    source_manifest = json.loads(marker.read_text(encoding="utf-8"))
+    if source_manifest.get("source") != "P-DESTRE" or source_manifest.get("format") != "person-coco-pilot-v1":
+        raise ValueError("Unsupported P-DESTRE prepared input; expected person-coco-pilot-v1")
+    records = []
+    for split in SPLITS:
+        annotation = root / split / "_annotations.coco.json"
+        if not annotation.is_file():
+            raise FileNotFoundError(annotation)
+        payload = json.loads(annotation.read_text(encoding="utf-8"))
+        categories = {int(c["id"]): c["name"] for c in payload.get("categories", [])}
+        person_ids = {category_id for category_id, name in categories.items() if name == "person"}
+        if len(person_ids) != 1:
+            raise ValueError(f"{annotation}: expected one person category")
+        image_rows = payload.get("images", [])
+        if not image_rows:
+            raise ValueError(f"{annotation}: empty P-DESTRE {split} split")
+        boxes_by_image = defaultdict(list)
+        image_ids = {int(row["id"]) for row in image_rows}
+        for row in payload.get("annotations", []):
+            image_id = int(row["image_id"])
+            if image_id not in image_ids:
+                raise ValueError(f"{annotation}: annotation references missing image {image_id}")
+            if int(row["category_id"]) not in person_ids:
+                continue
+            box = list(map(float, row["bbox"]))
+            if len(box) != 4:
+                raise ValueError(f"{annotation}: expected COCO xywh bounding box")
+            boxes_by_image[image_id].append((box, None))
+        for index, row in enumerate(image_rows):
+            relative = Path(row["file_name"])
+            image_path = (root / split / relative).resolve()
+            if not image_path.is_relative_to(root) or not image_path.is_file():
+                raise FileNotFoundError(f"Invalid P-DESTRE image path: {image_path}")
+            width, height = int(row["width"]), int(row["height"])
+            boxes = boxes_by_image[int(row["id"])]
+            if width <= 0 or height <= 0 or not boxes:
+                raise ValueError(f"{annotation}: image must have positive dimensions and person boxes")
+            records.append(dict(source="pdestre", key=f"pilot-{split}-{index:05d}",
+                group=f"pilot-{split}", path=image_path, annotation=annotation,
+                boxes=boxes, split=split))
+    expected = int(source_manifest.get("frames", -1))
+    if expected != len(records):
+        raise ValueError(f"P-DESTRE pilot manifest expected {expected} frames, found {len(records)}")
+    return records
+
+
+def pdestre_hiep_records(root, max_frames_per_video=250, seed=42):
+    """Load full-scene frames and frame-indexed xyxy labels from hiep_dataset.
+
+    Expected layout: images/<video>/frames/<video>_frame_000000.jpg and
+    images/<video>/annotations.json, where JSON root keys are zero-based frame
+    indices and each value is a list of {track_id, bbox, attributes} objects.
+    The sibling `images/<scene>/<person-id>/` P-DESTRE tree contains cropped
+    Re-ID images and is deliberately not treated as detector training data.
+    """
+    root = Path(root).resolve()
+    images_root = root / "images"
+    if max_frames_per_video < 1:
+        raise ValueError("max_frames_per_video must be positive")
+    annotation_files = sorted(images_root.glob("*/annotations.json"))
+    if not annotation_files:
+        raise FileNotFoundError(f"No images/<video>/annotations.json found under {images_root}")
+
+    video_groups = [path.parent.name for path in annotation_files]
+    if len(video_groups) != len(set(video_groups)):
+        raise ValueError("Duplicate P-DESTRE video directory names; set PDESTRE_ROOT to one hiep_dataset root")
+    records = []
+    for annotation in annotation_files:
+        video_name = annotation.parent.name
+        frames_dir = annotation.parent / "frames"
+        if not frames_dir.is_dir():
+            print(f"P-DESTRE HIEP SKIP | {video_name} | missing frames directory", flush=True)
+            continue
+        payload = json.loads(annotation.read_text(encoding="utf-8-sig"))
+        frame_annotations = payload.get("root", payload) if isinstance(payload, dict) else payload
+        if not isinstance(frame_annotations, dict) or any(
+            re.fullmatch(r"[0-9]+", key) is None for key in frame_annotations
+        ):
+            shape = f"keys={list(frame_annotations)[:8]}" if isinstance(frame_annotations, dict) else type(frame_annotations).__name__
+            raise ValueError(
+                f"{annotation}: expected frame-number keys mapped to detection lists; found {shape}"
+            )
+
+        parsed, missing_frames = [], []
+        for frame_key, detections in frame_annotations.items():
+            frame_index = integer(frame_key, "P-DESTRE frame index")
+            if frame_index < 0 or not isinstance(detections, list):
+                raise ValueError(f"{annotation}: invalid frame entry {frame_key!r}")
+            boxes = []
+            for detection in detections:
+                if not isinstance(detection, dict) or "bbox" not in detection:
+                    raise ValueError(f"{annotation}: frame {frame_index} has a detection without bbox")
+                xyxy = list(map(float, detection["bbox"]))
+                if len(xyxy) != 4 or not all(math.isfinite(v) for v in xyxy):
+                    raise ValueError(f"{annotation}: frame {frame_index} bbox must be finite [x1,y1,x2,y2]")
+                x1, y1, x2, y2 = xyxy
+                if x2 <= x1 or y2 <= y1:
+                    raise ValueError(f"{annotation}: frame {frame_index} has an empty xyxy box {xyxy}")
+                boxes.append(([x1, y1, x2 - x1, y2 - y1], None))
+            image_path = frames_dir / f"{video_name}_frame_{frame_index:06d}.jpg"
+            if not image_path.is_file():
+                missing_frames.append(frame_index)
+                continue
+            parsed.append((frame_index, image_path, boxes))
+
+        if missing_frames:
+            print(f"P-DESTRE HIEP SKIP FRAME | {video_name} | {len(missing_frames)} missing "
+                  f"full-scene images | first indices: {missing_frames[:8]}", flush=True)
+        if not any(boxes for _, _, boxes in parsed):
+            print(f"P-DESTRE HIEP SKIP | {video_name} | no person boxes in annotations", flush=True)
+            continue
+        selected = spread(sorted(parsed, key=lambda row: row[0]), max_frames_per_video)
+        if not any(boxes for _, _, boxes in selected):
+            # Evenly spaced sampling can miss all positive frames in a sparse clip.
+            selected[-1] = next(row for row in parsed if row[2])
+            selected.sort(key=lambda row: row[0])
+        for frame_index, image_path, boxes in selected:
+            records.append(dict(source="pdestre", key=f"{video_name}:{frame_index}",
+                group=video_name, path=image_path, annotation=annotation,
+                frame_index=frame_index, boxes=boxes))
+        print(f"P-DESTRE HIEP LABEL AUDIT | {video_name} | "
+              f"{len(selected)}/{len(parsed)} frames | "
+              f"{sum(len(row[2]) for row in selected)} person boxes", flush=True)
+
+    usable_videos = {record["group"] for record in records}
+    if len(usable_videos) < 3:
+        raise ValueError(f"P-DESTRE HIEP: need at least 3 videos with person boxes for train/valid/test; found {len(usable_videos)}")
+    assignments = group_split(usable_videos, seed=seed)
+    for record in records:
+        record["split"] = assignments[record["group"]]
+    return records
+
+
+def discover(input_root, prw_root=None, pdestre_root=None, diagnostics=None):
     root = Path(input_root)
-    files = list(walk_files(root))
+    prw_roots, pilot_roots, hiep_roots = set(), set(), set()
+    labels, videos = defaultdict(list), []
+    prw_mat_hints = []
+    visited = set()
+    mounts = sorted(str(path) for path in root.iterdir()) if root.is_dir() else []
+    for parent, directories, names in os.walk(root, followlinks=True):
+        marker = os.path.normcase(os.path.realpath(parent))
+        if marker in visited:
+            directories[:] = []
+            continue
+        visited.add(marker)
+        current = Path(parent)
+        directories[:] = sorted(d for d in directories if not d.startswith('.'))
+
+        # These branches can contain hundreds of thousands of frame/crop files.
+        # Discover the HIEP manifest at the clip directory, then skip its images.
+        if current.parent.name.casefold() == "images":
+            if "annotations.json" in names and (current / "frames").is_dir():
+                hiep_roots.add(current.parents[1])
+            directories[:] = []
+            continue
+        if current.name.casefold() in {"frames", "bbox_image", "head_images"}:
+            directories[:] = []
+            continue
+
+        for name in names:
+            path = current / name
+            folded = name.casefold()
+            if folded in {"frame_train.mat", "frame_test.mat"}:
+                prw_mat_hints.append(str(path))
+            if prw_root is None and folded == "frame_train.mat":
+                test_matches = [candidate for candidate in names
+                                if candidate.casefold() == "frame_test.mat"]
+                if len(test_matches) == 1:
+                    prw_roots.add(current)
+            if pdestre_root is None and name == "p-destre-pilot-manifest.json":
+                pilot_roots.add(current)
+            if pdestre_root is None and name.lower().endswith(".txt"):
+                labels[name.casefold()].append(path)
+            if pdestre_root is None and path.suffix.lower() in VIDEO_SUFFIXES:
+                videos.append(path)
+
     if prw_root is None:
-        prw = sorted({p.parent for p in files if p.name == 'frame_train.mat'
-                      and (p.parent / 'frame_test.mat').is_file()})
+        prw = sorted(prw_roots)
         if len(prw) != 1:
-            raise FileNotFoundError(f"Found {len(prw)} PRW roots; attach original PRW or set PRW_ROOT explicitly")
+            if diagnostics is not None:
+                diagnostics.update(input_root=str(root), mounts=mounts,
+                                   prw_mat_files=sorted(prw_mat_hints),
+                                   prw_roots=[str(path) for path in prw])
+            hint = ("No frame_*.mat files found." if not prw_mat_hints else
+                    "Found these PRW-like MAT files: " + ", ".join(sorted(prw_mat_hints)[:8]))
+            raise FileNotFoundError(
+                f"Found {len(prw)} PRW roots under {root}. {hint} "
+                "Attach the original PRW dataset in Kaggle Inputs, or set PRW_ROOT "
+                "to the directory containing frame_train.mat, frame_test.mat, frames/, and annotations/."
+            )
         prw_root = prw[0]
+    else:
+        prw_root = Path(prw_root)
+        if not prw_root.is_dir():
+            raise FileNotFoundError(f"PRW_ROOT is not a directory: {prw_root}")
+        names = {path.name.casefold() for path in prw_root.iterdir()}
+        missing = [name for name in ("frame_train.mat", "frame_test.mat", "frames", "annotations")
+                   if name.casefold() not in names]
+        if missing:
+            raise FileNotFoundError(
+                f"PRW_ROOT={prw_root} is missing: {', '.join(missing)}. "
+                "Set PRW_ROOT to the folder containing the original PRW files."
+            )
     if pdestre_root is None:
-        labels = defaultdict(list)
-        for path in files:
-            if path.suffix.lower() == '.txt':
-                labels[path.name.casefold()].append(path)
+        prepared = sorted(pilot_roots)
+        if len(prepared) > 1:
+            raise FileNotFoundError(f'Found {len(prepared)} prepared P-DESTRE pilots; set PDESTRE_ROOT explicitly')
+        if prepared:
+            pdestre_root = prepared[0]
+    if pdestre_root is None:
+        hiep = sorted(hiep_roots)
+        if len(hiep) > 1:
+            raise FileNotFoundError(f'Found {len(hiep)} P-DESTRE hiep_dataset roots; set PDESTRE_ROOT explicitly')
+        if hiep:
+            pdestre_root = hiep[0]
+    if pdestre_root is None:
         paired_paths = []
-        for video in (p for p in files if p.suffix.lower() in VIDEO_SUFFIXES):
-            matching = labels[video.with_suffix('.txt').name.casefold()] + labels[(video.name + '.txt').casefold()]
-            if len(set(matching)) > 1:
+        for video in videos:
+            matching = labels[video.with_suffix(".txt").name.casefold()] + labels[(video.name + ".txt").casefold()]
+            matching = sorted(set(matching))
+            if len(matching) > 1:
                 raise FileNotFoundError(f'Ambiguous annotation for {video}; set PDESTRE_ROOT explicitly')
             if matching:
                 paired_paths += [video.parent, matching[0].parent]
         if not paired_paths:
-            raise FileNotFoundError('P-DESTRE original videos + TXT not found; set PDESTRE_ROOT to their shared root')
+            raise FileNotFoundError('P-DESTRE hiep_dataset, pilot COCO, or original videos + TXT not found; set PDESTRE_ROOT explicitly')
         pdestre_root = Path(os.path.commonpath(list(map(str, paired_paths))))
+    if diagnostics is not None:
+        diagnostics.update(input_root=str(root), mounts=mounts,
+                           prw_mat_files=sorted(prw_mat_hints),
+                           prw_roots=[str(path) for path in sorted(prw_roots)],
+                           selected_prw=str(prw_root), selected_pdestre=str(pdestre_root))
     return Path(prw_root), Path(pdestre_root)
 
 
@@ -303,16 +532,16 @@ def iter_images(records, max_image_side=None, decode_workers=4):
             rgb.thumbnail((max_image_side, max_image_side), Image.Resampling.LANCZOS)
         return loaded, rgb
 
-    prw = [r for r in records if r['source'] == 'prw']
+    file_records = [r for r in records if 'path' in r]
     # Bound in-flight images. An eager map over the entire corpus can otherwise
     # retain tens of GB of decoded pixels while the writer catches up.
     with ThreadPoolExecutor(max_workers=decode_workers) as pool:
         batch_size = decode_workers * 2
-        for start in range(0, len(prw), batch_size):
-            yield from pool.map(load_prw, prw[start:start + batch_size])
+        for start in range(0, len(file_records), batch_size):
+            yield from pool.map(load_prw, file_records[start:start + batch_size])
     videos = defaultdict(list)
     for record in records:
-        if record["source"] == "pdestre":
+        if record["source"] == "pdestre" and "video" in record:
             videos[record["video"]].append(record)
     for video, rows in sorted(videos.items()):
         wanted = {r["frame_index"]: r for r in rows}
@@ -351,8 +580,15 @@ def prepare(prw_root, pdestre_root, destination, *, seed=42, pdestre_stride=30,
     if destination.is_relative_to(prw_root) or destination.is_relative_to(pdestre_root):
         raise ValueError("Output must be outside both source datasets")
     records = prw_records(prw_root, seed)
-    destre = pdestre_records(pdestre_root, pdestre_stride, max_frames_per_video, seed,
-                             pdestre_frame_base, pdestre_columns, session_groups, pdestre_box_order)
+    if (pdestre_root / "p-destre-pilot-manifest.json").is_file():
+        if session_groups is not None:
+            raise ValueError("Session groups are already fixed in the prepared P-DESTRE pilot")
+        destre = pdestre_coco_records(pdestre_root)
+    elif list((pdestre_root / "images").glob("*/annotations.json")):
+        destre = pdestre_hiep_records(pdestre_root, max_frames_per_video, seed)
+    else:
+        destre = pdestre_records(pdestre_root, pdestre_stride, max_frames_per_video, seed,
+                                 pdestre_frame_base, pdestre_columns, session_groups, pdestre_box_order)
     prw_train = sum(r["split"] == "train" for r in records)
     train_pool = [r for r in destre if r["split"] == "train"]
     limit = max(1, math.floor(prw_train * pdestre_train_per_prw))
@@ -410,9 +646,11 @@ def prepare(prw_root, pdestre_root, destination, *, seed=42, pdestre_stride=30,
             for box, identity in valid:
                 x, y, w, h = box
                 box = [x * sx, y * sy, w * sx, h * sy]
-                payload["annotations"].append(dict(id=len(payload["annotations"]) + 1,
-                    image_id=image_id, category_id=1, bbox=box, area=box[2] * box[3], iscrowd=0,
-                    source_identity=f"{record['source']}:{identity}"))
+                annotation = dict(id=len(payload["annotations"]) + 1,
+                    image_id=image_id, category_id=1, bbox=box, area=box[2] * box[3], iscrowd=0)
+                if identity is not None:
+                    annotation["source_identity"] = f"{record['source']}:{identity}"
+                payload["annotations"].append(annotation)
             if number == 1 or number % 100 == 0 or number == len(records):
                 print(f"MERGE | {number}/{len(records)} | {record['source']} | {split}", flush=True)
         summary = {}
@@ -438,15 +676,27 @@ def prepare(prw_root, pdestre_root, destination, *, seed=42, pdestre_stride=30,
                     row["file_name"] = Path(os.path.relpath(original, folder)).as_posix()
                 write_json(folder / "_annotations.coco.json", subset)
             write_json(destination / split / "_annotations.coco.json", payload)
-        manifest = dict(format_version=1, ready=True, datasets=["prw", "pdestre"], labels="original_scene_boxes",
-            seed=seed, splits=summary, category=CATEGORIES, max_image_side=max_image_side,
-            decode_workers=decode_workers,
-            pdestre=dict(stride=pdestre_stride, max_frames_per_video=max_frames_per_video,
+        pdestre_input = dict(stride=pdestre_stride, max_frames_per_video=max_frames_per_video,
                 frame_base=pdestre_frame_base, annotation_columns=pdestre_columns,
                 box_order=pdestre_box_order,
                 grouping="explicit recording sessions" if session_groups is not None else "capture date for official filenames; whole video otherwise",
                 train_per_prw_cap=pdestre_train_per_prw,
-                note="Custom grouped split, not the published P-DESTRE cross-validation protocol"),
+                note="Custom grouped split, not the published P-DESTRE cross-validation protocol")
+        if (pdestre_root / "p-destre-pilot-manifest.json").is_file():
+            pilot = json.loads((pdestre_root / "p-destre-pilot-manifest.json").read_text(encoding="utf-8"))
+            pdestre_input.update(input_format="pre-sampled person-only COCO pilot",
+                selected_videos=pilot.get("selected_videos"), total_videos=pilot.get("total_videos"),
+                pilot_selection=pilot.get("selection_policy"), note=pilot.get("note"))
+        elif list((pdestre_root / "images").glob("*/annotations.json")):
+            pdestre_input.update(input_format="P-DESTRE hiep_dataset full-scene frames + per-frame JSON xyxy",
+                selected_videos=len({r["group"] for r in destre}), selected_frames=len(destre),
+                max_frames_per_video=max_frames_per_video,
+                note="Uses images/<video>/frames and annotations.json; ignores person-crop Re-ID folders. "
+                     "Video groups are kept intact across splits.")
+        manifest = dict(format_version=1, ready=True, datasets=["prw", "pdestre"], labels="original_scene_boxes",
+            seed=seed, splits=summary, category=CATEGORIES, max_image_side=max_image_side,
+            decode_workers=decode_workers,
+            pdestre=pdestre_input,
             prw_split="Official test preserved; official train divided by camera/session into train/valid. "
                 "Official train/test may share recording sessions; this is not an unseen-scene benchmark.",
             annotations_sha256=annotation_hashes, clipped_or_outside_boxes=clipped,

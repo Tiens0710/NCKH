@@ -2,16 +2,35 @@
 
 ## RF-DETR Medium · PRW + P-DESTRE
 
-Notebook độc lập: `rfdetr_prw_pdestre_finetune.ipynb`, tạo bằng
+Notebook độc lập: `rfdetr_prw_pdestre_finetune_v2.ipynb`, tạo bằng
 `python notebooks/build_prw_pdestre_finetune.py`.
 Converter: `prw_pdestre_prepare.py`; train tùy chọn: `prw_pdestre_train.py`.
 
 Gắn PRW gốc (frames, annotation MAT, frame_train.mat, frame_test.mat) và
-P-DESTRE video gốc cùng TXT; không dùng gói crop ROI. Notebook tự tìm nguồn
-hoặc nhận `PRW_ROOT` / `PDESTRE_ROOT`. Run All mặc định chỉ gộp/audit/xem box;
-`RUN_TRAIN=True` mới chạy smoke test rồi fine-tune tối đa 5 epoch trên một T4.
-Không có dữ liệu gốc trong repository; chưa có kết quả gộp hoặc train thực tế
-trên hai bộ này được ghi nhận tại thời điểm thêm notebook.
+P-DESTRE nguyên cảnh (ảnh kèm JSON, COCO pilot hoặc video gốc kèm TXT).
+Notebook tự tìm nguồn hoặc nhận `PRW_ROOT` / `PDESTRE_ROOT`. Run All mặc định
+gộp dữ liệu, chạy smoke test rồi fine-tune từ trọng số RF-DETR Medium pretrained.
+Lượt chính tối đa 10 epoch trên một T4. Từ epoch 5, theo dõi EMA mAP@0.50:0.95
+để dừng sớm nếu hai epoch validation liên tiếp sau đó không cải thiện đủ 0,001.
+Learning rate khởi động trong 0,2 epoch rồi giảm theo cosine xuống 10% mức đỉnh
+nếu chạy hết lịch. Mức đỉnh của detector là 1e-4 và encoder là 1e-5.
+Đặt `RUN_TRAIN=False` nếu chỉ muốn gộp và xem trước box.
+
+Cell kết quả báo Frame Accuracy trên validation ở ngưỡng `FRAME_CONFIDENCE=0.50`,
+Balanced Accuracy khi có cả hai loại ảnh và điểm mốc nếu luôn đoán ảnh có người.
+Checkpoint tốt nhất vẫn chọn theo EMA mAP@0.50:0.95. Trong `finetune/`, báo cáo
+`validation_metrics_by_step` (PNG/PDF) và `validation-summary.csv` ghi Precision,
+Recall, F1, mAP@0.50, mAP@0.75, mAP@0.50:0.95, mAR@500, các chỉ số cấp ảnh và
+train/validation loss cuối mỗi epoch. Biểu đồ `training_loss_by_step` (PNG/PDF)
+vẽ loss từng lần cập nhật trọng số, trung bình trượt 25 step và learning rate.
+Số liệu gốc nằm trong `training-steps.csv`.
+
+Sau khi fine-tune xong, cell `Lưu checkpoint lên Google Drive` sao lưu file
+`.ckpt` của epoch cuối, file `.pth` tốt nhất và `completed.json` vào thư mục
+`RF-DETR-checkpoints/<tên lượt chạy>`. Cần bật Internet và cấp quyền dùng
+Kaggle Secret `RCLONE_CONF` chứa cấu hình remote `gdrive`. Khi thấy
+`DRIVE BACKUP COMPLETE`, các file đã được sao lưu. Có thể chạy lại riêng cell
+này nếu lần upload trước bị lỗi. [Cấu hình rclone cho Drive](https://rclone.org/drive/#configuration)
 
 Box PRW là xywh. Đã đọc trực tiếp archive P-DESTRE chính thức ngày 28/10/2026:
 sample `14-07-2019-1-1` có 775 frame, nhãn 1..775, 26 cột và box xywh;
@@ -44,62 +63,7 @@ chuyển đổi. Tham khảo [PRW](https://zheng-lab-anu.github.io/Project/proje
 Kiểm thử converter bằng MAT/TXT/video giả lập:
 `.venv/Scripts/python.exe -m unittest tests.test_prw_pdestre_prepare -v`.
 
-## RF-DETR Medium · SCOUT campus (notebook riêng)
-
-Notebook: `rfdetr_scout_campus_finetune.ipynb`, tạo bằng `python notebooks/build_scout_finetune.py`.
-Mã chuyển nhãn: `scout_prepare.py`; tiến trình train: `scout_train.py`.
-Mặc định 5 epoch, một GPU T4, FP16, batch 2 × gradient accumulation 8, workers=0.
-Chạy smoke test 8 train/4 validation batch trước, rồi khởi tạo lại từ pretrained để fine-tune đầy đủ.
-Checkpoint mỗi epoch, recovery mỗi 15 phút, log và heartbeat; không thay model trên web tự động.
-
-Phải tự đăng ký/chấp nhận điều khoản SCOUT và gắn input riêng tư được phép dùng.
-`SCOUT_ACCESS_CONFIRMED=False` mặc định: Run All chỉ báo WAITING, không tải dữ liệu hoặc train.
-Không gắn worker token hay Supabase/Gemini key vào notebook này.
-Chọn đúng annotation COCO của sequence 1, camera 0–7; không dùng pseudo-label camera khác.
-SCOUT `category_id` là identity, được chuyển thành lớp `person` (giữ identity chỉ để audit).
-Tất cả camera cùng thời điểm thuộc cùng split thời gian; bỏ khoảng đệm ở hai ranh giới.
-Test không được dùng để chọn checkpoint và không đo danh tính mới/chưa thấy.
-Ảnh/annotation chuyển đổi nằm trong `/kaggle/temp`, không đưa vào output công khai.
-Tải checkpoint hoặc lưu Version riêng tư trước khi dừng phiên; không có bảo đảm lưu trữ bền vững nếu chưa làm bước này.
-Kiểm thử: `.venv/Scripts/python.exe -m unittest tests.test_scout_prepare -v`.
-
-## Demo MARS nhiều camera và thuộc tính trang phục
-
-Notebook `mars_multicam_selective.ipynb` chạy RF-DETR → StrongSORT với đặc trưng
-HSV bên ngoài → ghép ứng viên giữa camera. Mỗi detection có `clothing_colors`
-cho vùng thân trên/dưới; mỗi track tổng hợp nhãn màu qua các frame đã quan sát.
-`vote_fraction` là tỷ lệ frame ủng hộ nhãn màu, còn `dominant_fraction` là tỷ lệ
-pixel cùng màu trong vùng ảnh. Hai số này không phải xác suất cùng danh tính.
-
-Cell kết quả hiển thị ảnh đối chiếu các camera, bảng màu, video H.264 có box/ID/màu
-và JSON mở rộng. ZIP cuối cùng chứa cả JSON, video gốc, video đã vẽ nhãn và ảnh.
-Loader dùng lại manifest và clip MARS còn trong phiên; khi chưa có cache, nó
-giới hạn metadata ở 20.000 mục và chỉ tải tối đa 36 ảnh. Dữ liệu là ảnh crop MARS
-ghép thành clip giả lập, chỉ dùng kiểm tra pipeline. Màu áo/quần còn chịu ảnh hưởng
-của ánh sáng, ba lô và che khuất; ghép liên camera vẫn là ứng viên.
-
-Tạo lại notebook từ source bằng `python notebooks/build_mars_multicam_selective.py --overwrite`.
-
-## Fine-tune RF-DETR trên CrowdHuman + CityPersons
-
-Notebook mới: [`rfdetr_crowdhuman_citypersons_finetune.ipynb`](rfdetr_crowdhuman_citypersons_finetune.ipynb).
-Notebook chuyển annotation CrowdHuman ODGT và CityPersons MAT gốc sang COCO
-một lớp `person`, gộp train split và giữ riêng validation, kiểm tra đường dẫn/box
-rồi xem trước box. Mặc định **Run All fine-tune tối đa 5 epoch** từ RF-DETR Medium
-pretrained. Gắn ba input Kaggle: `leducnhuan/crowdhuman`,
-`wildred/city-persons-annotations` (có `anno_train.mat`, `anno_val.mat`) và
-`leducnhuan/citypersons-trainvaltest` (ảnh `leftImg8bit/train` và `val`). Bộ ảnh
-CityPersons và annotation là hai nguồn riêng; cần cả hai. Test split không dùng.
-
-Nếu Kaggle mount vào tên thư mục khác, sửa `CROWDHUMAN_ROOT`, `CITYPERSONS_ROOT`
-và `CITYSCAPES_LEFTIMG_ROOT` trong cell cấu hình. Notebook chỉ dò cây input một
-lần, audit không hash từng ảnh, và lưu `last.ckpt` mỗi epoch cùng archive checkpoint
-mỗi hai epoch. Ảnh được symlink vào
-`/kaggle/working` để tránh nhân đôi dung lượng. Nếu filesystem không hỗ trợ
-symlink, mặc định notebook dừng với hướng dẫn thay vì âm thầm copy hàng chục GB.
-Tải output hoặc lưu Kaggle Version để giữ checkpoint sau khi phiên kết thúc.
-Phiên bản notebook này đã được kiểm thử bằng dữ liệu giả cục bộ; kết quả Kaggle
-được ghi nhận riêng sau khi chạy dữ liệu thật.
+## RetinaNet Worker
 
 Notebook: [`retinanet_kaggle.ipynb`](retinanet_kaggle.ipynb). Đây là nơi chạy AI
 theo yêu cầu, **không phải backend API luôn trực tuyến**. FastAPI miễn phí trên
