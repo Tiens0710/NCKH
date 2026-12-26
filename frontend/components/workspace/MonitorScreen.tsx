@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Maximize2, Minimize2, Play, Pause, Search, MapPinned, Video, X, LayoutGrid } from "lucide-react";
+import { Maximize2, Minimize2, Play, Pause, Search, MapPinned, Video, X } from "lucide-react";
 import { DEMO_SAMPLES } from "@/lib/demo-samples";
 import type { DemoCamera } from "@/lib/public-demo";
 import { appearances, cameraJourney, seconds, type Appearance } from "@/lib/evidence";
@@ -73,7 +73,7 @@ export function MonitorScreen() {
   const sampleMode = !!(result && app.replay) || (!result && !configured.length);
   const autoColumns = feeds.length <= 1 ? 1 : feeds.length <= 4 ? 2 : feeds.length <= 9 ? 3 : 4;
   const columns = grid === "auto" ? autoColumns : Math.min(feeds.length || 1, Number(grid));
-  const sourceLabel = sampleMode ? "Video mẫu" : result ? "Phát lại" : "Nguồn camera";
+  const sourceLabel = sampleMode ? "Video mẫu" : result ? "Phát lại" : "Nguồn đã cấu hình";
   function openEvidence(row: Appearance) {
     const duration = row.camera.duration_seconds;
     const start = Math.max(0, Math.min(row.first, Math.max(0, duration - .01)));
@@ -89,7 +89,10 @@ export function MonitorScreen() {
   }
   return <>
     <div className="ct-monitor-heading ct-console-heading">
-      <div><p className="ct-location-line">Đại học Cần Thơ · Khu II</p><h1>Giám sát khuôn viên</h1></div>
+      <div>
+        <h1>Giám sát khuôn viên</h1>
+        <p className="ct-location-line">Đại học Cần Thơ · Khu II</p>
+      </div>
       <span className="ct-operator-health" role="status" data-online={app.online === true}>
         <i aria-hidden="true" />{app.online === null ? "Đang kiểm tra worker AI" : app.online ? "Worker AI sẵn sàng" : "Worker AI chưa kết nối"}
       </span>
@@ -99,31 +102,32 @@ export function MonitorScreen() {
       <section ref={wall} className="ct-monitor-feeds ct-video-wall" aria-label="Tường camera">
         <div className="ct-wall-head">
           <div className="ct-wall-title">
-            <h2>Tường camera</h2>
-            <span role="status">{feeds.length} nguồn · {sourceLabel}</span>
+            <h2>{sourceLabel}</h2>
+            <span role="status">{feeds.length} nguồn</span>
           </div>
           <div className="ct-wall-tools">
-            <label className="ct-grid-picker">
-              <LayoutGrid size={16} aria-hidden="true" />
-              <span className="ct-sr-only">Bố cục camera</span>
-              <select value={grid} onChange={event => setGrid(event.target.value)}>
-                <option value="auto">Lưới tự động</option>
-                <option value="1">1 cột</option>
-                <option value="2">2 cột</option>
-                <option value="3">3 cột</option>
-              </select>
-            </label>
             <select aria-label="Chọn cảnh mẫu" value="" onChange={event => {
               const scene = event.target.value;
               if (scene === "comparison" || scene === "mall" || scene === "campus") void app.showReplay(scene).then(() => { setShowRecording(true); setPaused(false); }).catch(failure => app.setError(failure.message));
             }}><option value="" disabled>Chọn video mẫu</option><option value="comparison">Trung tâm thương mại và khuôn viên</option><option value="mall">Trung tâm thương mại</option><option value="campus">Khuôn viên trường</option></select>
             {hasStreams && app.job?.result ? <button onClick={() => { setShowRecording(!showRecording); setPaused(false); }}>{showRecording ? 'Camera trực tiếp' : 'Kết quả đã mở'}</button> : null}
-            <button type="button" onClick={controlPlayback} disabled={!feeds.some(feed => feed.src && !feed.realtime)}>{paused ? <Play size={15}/> : <Pause size={15}/>} {paused ? 'Phát' : 'Tạm dừng'}</button>
+            <label className="ct-grid-picker">
+              <span className="ct-sr-only">Bố cục camera</span>
+              <select value={grid} onChange={event => setGrid(event.target.value)}>
+                <option value="auto">Bố cục tự động</option>
+                <option value="1">1 cột</option>
+                <option value="2">2 cột</option>
+                <option value="3">3 cột</option>
+              </select>
+            </label>
+            <div className="ct-wall-buttons" role="group" aria-label="Điều khiển tường camera">
+            <button type="button" onClick={controlPlayback} disabled={!feeds.some(feed => feed.src && !feed.realtime)} aria-label={paused ? "Phát các video" : "Tạm dừng các video"} title={paused ? "Phát các video" : "Tạm dừng các video"}>{paused ? <Play size={17}/> : <Pause size={17}/>}</button>
             {!fullscreen ? <>
-              <button type="button" onClick={() => setMapOpen(!mapOpen)} aria-expanded={mapOpen}><MapPinned size={15}/>Bản đồ</button>
-              <button type="button" onClick={() => setSearchOpen(true)}><Search size={15}/>Tìm người</button>
+              <button type="button" onClick={() => setMapOpen(!mapOpen)} aria-expanded={mapOpen} aria-label="Bản đồ" title="Bản đồ"><MapPinned size={17}/></button>
+              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Tìm người trong video đang xem" title="Tìm người"><Search size={17}/></button>
             </> : null}
-            <button type="button" onClick={() => void toggleFullscreen(wall.current)}>{fullscreen ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}</button>
+            <button type="button" onClick={() => void toggleFullscreen(wall.current)} aria-label={fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"} title={fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}>{fullscreen ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}</button>
+            </div>
           </div>
         </div>
         {wallError ? <p className="ct-wall-error" role="alert">{wallError}</p> : null}
@@ -131,7 +135,6 @@ export function MonitorScreen() {
           const observation = journey?.rows.find(row => row.camera.camera_id === camera.id);
           return <article key={camera.id} ref={element => { tiles.current[camera.id] = element; }} tabIndex={-1} className={`ct-camera-tile${selectedId === camera.id ? ' is-selected' : ''}`} aria-label={camera.name}>
             <div className="ct-feed-heading">
-              <Video size={15} className="ct-feed-icon" aria-hidden="true" />
               <h3 title={camera.name}>{camera.name}</h3>
               <span className="ct-feed-mode" data-mode={camera.realtime || camera.stream ? "stream" : camera.src ? "recording" : "waiting"}>
                 {observation?.relationship === 'candidate' ? 'Đề xuất AI' : camera.realtime ? 'Luồng AI' : camera.stream ? 'HLS' : camera.pendingRtsp ? 'Chờ kết nối' : camera.analysis ? 'Đã phân tích' : camera.src ? 'Ghi sẵn' : 'Chưa có video'}

@@ -826,6 +826,9 @@
 .ct-simple.ct-glass .ct-main {
   grid-column: 1;
   width: 100%;
+  max-width: 1680px;
+  margin: 0 auto;
+  gap: 18px;
 }
 .ct-simple.ct-glass .ct-top-nav {
   position: static;
@@ -840,13 +843,13 @@
 .ct-simple.ct-glass .ct-top-nav > div { flex-direction: row; gap: 6px; }
 .ct-simple.ct-glass .ct-top-nav a { min-height: 40px; white-space: nowrap; }
 .ct-simple.ct-glass .ct-top-nav a[aria-current="page"] {
-  background: #dceee8;
-  color: #165441;
-  box-shadow: inset 0 -2px #28765d;
+  background: #e9f2ed;
+  color: #184f3c;
+  box-shadow: none;
 }
 
-.ct-simple .ct-console-heading .ct-location-line { margin: 0 0 4px; }
-.ct-simple .ct-console-heading .ct-location-line + h1 { margin: 0; }
+.ct-simple .ct-console-heading .ct-location-line { margin: 5px 0 0; }
+.ct-simple.ct-glass .ct-console-heading h1 { margin: 0; font-size: clamp(23px, 2.2vw, 32px); letter-spacing: -.035em; }
 .ct-operator-health {
   display: inline-flex;
   align-items: center;
@@ -865,45 +868,63 @@
 .ct-operator-health[data-online="true"] i { background: #279473; }
 
 .ct-simple.ct-glass .ct-video-wall {
-  color-scheme: dark;
-  background: #131c25;
-  color: #f0f5fa;
-  border-color: #344453;
-  border-radius: 9px;
+  background: #fff;
+  color: #26362e;
+  border-color: #dce5df;
+  border-radius: 14px;
   overflow: hidden;
 }
 .ct-simple .ct-video-wall .ct-wall-head {
-  border-color: #344453;
-  background: #1b2733;
+  min-height: 62px;
+  padding: 10px 16px;
+  border-color: #e0e7e2;
 }
-.ct-simple .ct-video-wall .ct-wall-title h2 { color: #f0f5fa; }
-.ct-simple .ct-video-wall .ct-wall-title > span { color: #b9c9d9; }
+.ct-simple .ct-video-wall .ct-wall-title { display: flex; align-items: baseline; gap: 10px; }
+.ct-simple .ct-video-wall .ct-wall-title h2 { font-size: 15px; }
+.ct-simple .ct-video-wall .ct-wall-title > span { white-space: nowrap; }
+.ct-simple .ct-video-wall .ct-wall-tools { gap: 8px; }
 .ct-simple .ct-video-wall .ct-wall-tools :is(button, select) {
-  background: #243443;
-  color: #f0f5fa;
-  border: 1px solid #46596c;
-  border-radius: 5px;
+  min-height: 38px;
+  background: #f7f9f7;
+  color: #2b4437;
+  border: 1px solid #dbe5df;
+  border-radius: 8px;
 }
 .ct-simple .ct-video-wall .ct-wall-tools :is(button, select):hover:not(:disabled),
 .ct-simple .ct-video-wall .ct-wall-tools button[aria-expanded="true"] {
-  background: #33495a;
+  background: #eaf2ed;
 }
-.ct-simple .ct-video-wall :is(button, select):focus-visible { outline: 2px solid #77d8bb; outline-offset: 2px; }
-.ct-grid-picker { display: inline-flex; align-items: center; gap: 6px; }
-.ct-simple .ct-video-wall .ct-camera-wall { background: #0d151e; padding: 8px; gap: 8px; }
-.ct-simple .ct-video-wall .ct-camera-tile { border-color: #344453; border-radius: 5px; background: #0a1017; }
+.ct-simple .ct-video-wall :is(button, select):focus-visible { outline: 2px solid #28765d; outline-offset: 2px; }
+.ct-wall-buttons {
+  display: flex;
+  gap: 1px;
+  border: 1px solid #dbe5df;
+  border-radius: 8px;
+  padding: 2px;
+}
+.ct-simple .ct-video-wall .ct-wall-buttons button {
+  min-height: 34px;
+  min-width: 36px;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.ct-simple .ct-video-wall .ct-camera-wall { background: #f4f7f5; padding: 12px; gap: 12px; }
+.ct-simple .ct-video-wall .ct-camera-tile { border-color: #dce5df; border-radius: 9px; background: #111a16; }
 .ct-simple .ct-video-wall .ct-feed-heading {
-  min-height: 42px;
-  background: #1b2733;
-  color: #b9c9d9;
-  border-bottom: 1px solid #344453;
+  min-height: 44px;
+  padding: 5px 10px;
+  background: #fff;
+  color: #394e42;
+  border-bottom: 1px solid #e0e7e2;
 }
-.ct-simple .ct-video-wall .ct-feed-heading h3 { color: #f0f5fa; font-size: 13px; }
-.ct-simple .ct-video-wall .ct-feed-heading button { background: transparent; color: #dce7f0; }
-.ct-simple .ct-video-wall .ct-feed-heading button:hover { background: #33495a; }
-.ct-feed-icon { flex: none; }
+.ct-simple .ct-video-wall .ct-feed-heading h3 { color: #23362b; font-size: 13px; font-weight: 600; }
+.ct-simple .ct-video-wall .ct-feed-heading button { background: transparent; color: #385748; }
+.ct-simple .ct-video-wall .ct-feed-heading button:hover { background: #eaf2ed; }
 .ct-simple .ct-video-wall .ct-feed-mode {
-  color: #dce7f0;
+  color: #51695d;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -916,12 +937,11 @@
 .ct-simple .ct-camera-tile:has([data-ai-state="offline"], [data-connection-state="error"]) .ct-feed-mode::before { background: #ef847f; }
 .ct-simple .ct-camera-tile:has([data-ai-state="waiting"], [data-connection-state="connecting"]) .ct-feed-mode::before { background: #d39a47; }
 
-.ct-simple .ct-video-wall .ct-trail-video { background: #0a1017; }
-.ct-simple .ct-video-wall .ct-wall-footer { color: #b9c9d9; border-color: #344453; }
-.ct-simple .ct-video-wall .ct-source-credit { color: #b9c9d9; border-color: #344453; }
-.ct-simple .ct-video-wall .ct-source-credit a { color: #9bdccd; }
-.ct-simple .ct-video-wall > .ct-caption { margin: 0; padding: 10px 14px; color: #b9c9d9; }
-.ct-wall-error { margin: 0; padding: 10px 14px; color: #ffb3ad; }
+.ct-simple .ct-video-wall .ct-trail-video { background: #111a16; }
+.ct-simple .ct-video-wall .ct-wall-footer,
+.ct-simple .ct-video-wall .ct-source-credit { color: #526b5d; border-color: #e0e7e2; }
+.ct-simple .ct-video-wall > .ct-caption { margin: 0; padding: 10px 14px; color: #526b5d; }
+.ct-wall-error { margin: 0; padding: 10px 14px; color: #982c28; }
 .ct-simple .ct-video-wall:fullscreen { max-width: none; border: 0; border-radius: 0; }
 .ct-simple .ct-video-wall:fullscreen .ct-camera-wall { flex: 1; min-height: 0; }
 .ct-simple .ct-video-wall .ct-camera-tile:fullscreen .ct-trail-video { aspect-ratio: auto; }
@@ -939,5 +959,8 @@
   .ct-simple.ct-glass .ct-header .ct-workspace-switch { min-height: 44px; }
   .ct-simple.ct-glass .ct-top-nav { grid-column: 1 / -1; }
   .ct-simple.ct-glass .ct-top-nav a { min-height: 44px; }
-  .ct-simple .ct-video-wall .ct-camera-wall[data-columns] { grid-template-columns: minmax(0, 1fr); }
+  .ct-simple .ct-video-wall .ct-camera-wall[data-columns] { grid-template-columns: minmax(0, 1fr); padding: 8px; gap: 8px; }
+  .ct-simple .ct-video-wall .ct-wall-head { padding: 10px; }
+  .ct-simple .ct-video-wall .ct-wall-tools select { max-width: 100%; }
+  .ct-simple .ct-video-wall .ct-wall-buttons button { min-width: 42px; min-height: 42px; }
 }
