@@ -3,13 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { Building2, Camera, Download, Menu, Search, Video, X, History, Settings2 } from "lucide-react";
+import { Building2, Camera, Download, Menu, Search, X, History, Settings2 } from "lucide-react";
 import { downloadJson, useWorkspace } from "./WorkspaceProvider";
 import { Modal } from "./Modal";
 
 const navigation = [
   { href: "/workspace", label: "Giám sát", Icon: Camera },
-  { href: "/workspace/videos", label: "Phân tích video", Icon: Video },
   { href: "/workspace/people", label: "Tìm người", Icon: Search },
   { href: "/workspace/history", label: "Kết quả đã lưu", Icon: History },
 ];

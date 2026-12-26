@@ -24,6 +24,6 @@ export function NeedWorkspace() {
 }
 export function NoResult() {
   const app = useWorkspace(), router = useRouter();
-  return <EmptyState icon={Play} title={app.job && app.job.status !== 'completed' ? app.job.stage : 'Chưa có kết quả phân tích'} text="Chọn video để phân tích hoặc mở dữ liệu minh họa để trải nghiệm chức năng đối chiếu và xem hành trình."
-    action={<div className="ct-inline-actions"><Link className="ct-button ct-primary" href="/workspace/videos">Chọn video</Link><button className="ct-button" onClick={() => void app.showReplay().then(() => router.push('/workspace/people')).catch(failure => app.setError(failure.message))}>Xem kết quả mẫu</button></div>} />;
+  return <EmptyState icon={Play} title={app.job && app.job.status !== 'completed' ? app.job.stage : 'Chưa có kết quả phân tích'} text="Mở kết quả đã lưu hoặc dữ liệu mẫu để xem hành trình."
+    action={<div className="ct-inline-actions"><Link className="ct-button ct-primary" href="/workspace/history">Kết quả đã lưu</Link><button className="ct-button" onClick={() => void app.showReplay().then(() => router.push('/workspace/people')).catch(failure => app.setError(failure.message))}>Xem kết quả mẫu</button></div>} />;
 }

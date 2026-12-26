@@ -7,10 +7,10 @@ const nextConfig: NextConfig = {
       { source: "/", destination: "/workspace", permanent: false },
       { source: "/demo", destination: "/workspace", permanent: false },
       { source: "/cameras", destination: "/workspace/cameras", permanent: false },
-      { source: "/videos", destination: "/workspace/videos", permanent: false },
+      { source: "/videos", destination: "/workspace", permanent: false },
       { source: "/search", destination: "/workspace/people", permanent: false },
       { source: "/results/demo", destination: "/workspace/journey", permanent: false },
-      { source: "/multicam", destination: "/workspace/videos", permanent: false },
+      { source: "/multicam", destination: "/workspace", permanent: false },
     ];
   },
   async rewrites() {
