@@ -3,14 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { Building2, Camera, Download, Menu, Search, X, History, Settings2 } from "lucide-react";
+import { Building2, Camera, Download, Menu, Search, X, Settings2 } from "lucide-react";
 import { downloadJson, useWorkspace } from "./WorkspaceProvider";
 import { Modal } from "./Modal";
 
 const navigation = [
   { href: "/workspace", label: "Giám sát", Icon: Camera },
   { href: "/workspace/people", label: "Tìm người", Icon: Search },
-  { href: "/workspace/history", label: "Kết quả đã lưu", Icon: History },
 ];
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
@@ -46,7 +45,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     </div></header>
     <nav className={`ct-navigation ${menu ? "is-open" : ""}`} aria-label="Chức năng chính"><div>
       {navigation.map(({ href, label, Icon }) => <Link key={href} href={href} aria-current={path === href || href === "/workspace/people" && path === "/workspace/journey" ? "page" : undefined} onClick={() => { setMenu(false); app.setSearchOpen(false); }}><Icon size={18} />{label}</Link>)}
-      <div className="ct-nav-tail"><Link href="/workspace/cameras" aria-current={path === "/workspace/cameras" ? "page" : undefined} onClick={() => setMenu(false)}><Settings2 size={17} />Thiết lập camera</Link><button className="ct-nav-settings" onClick={() => { setMenu(false); setSettings(true); }}>Quyền truy cập</button></div>
     </div></nav>
     <main id="main-content" className="ct-main">
       {app.error ? <div className="ct-message ct-error" role="alert"><span>{app.error}</span><button onClick={() => { app.setError(""); void app.refresh().catch(failure => app.setError(failure.message)); }}>Thử lại</button></div> : null}
@@ -59,6 +57,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <p className="ct-muted">Tệp này cho phép truy cập dữ liệu từ thiết bị khác. Vui lòng lưu giữ ở nơi an toàn. Hiện chưa hỗ trợ phân quyền theo vai trò.</p></> : null}
       {!app.access ? <><label>Tên không gian<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
         <button className="ct-button ct-primary" disabled={busy || !name.trim()} onClick={create}>{busy ? "Đang tạo…" : "Tạo không gian riêng"}</button></> : null}
+      <Link className="ct-button" href="/workspace/cameras" onClick={() => setSettings(false)}>Thiết lập camera</Link>
       <label className="ct-file-control">Mở từ file sao lưu<input type="file" accept="application/json,.json" disabled={busy} onChange={event => { void restore(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>
       <p className="ct-muted">Mỗi không gian có quyền truy cập riêng. Tệp quyền truy cập và thông tin đăng nhập camera cần được giữ riêng tư.</p>
     </Modal> : null}
