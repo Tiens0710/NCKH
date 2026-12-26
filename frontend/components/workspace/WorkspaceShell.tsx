@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { Building2, Camera, Download, Menu, Search, X, Settings2 } from "lucide-react";
+import { Building2, Camera, Download, Search, X, Settings2 } from "lucide-react";
 import { downloadJson, useWorkspace } from "./WorkspaceProvider";
 import { Modal } from "./Modal";
 
@@ -14,7 +14,6 @@ const navigation = [
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const app = useWorkspace();
-  const [menu, setMenu] = useState(false);
   const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("Đại học Cần Thơ · Khu II");
@@ -37,15 +36,17 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     <a className="ct-skip" href="#main-content">Đến nội dung chính</a>
     <header className="ct-header"><div className="ct-header-inner">
       <Link href="/workspace" className="ct-brand"><Building2 size={22} strokeWidth={1.7} /><span>Campus Trace<small>Đại học Cần Thơ</small></span></Link>
+      <nav className="ct-navigation ct-top-nav" aria-label="Chức năng chính"><div>
+        {navigation.map(({ href, label, Icon }) => (
+          <Link key={href} href={href} aria-current={path === href || href === "/workspace/people" && path === "/workspace/journey" ? "page" : undefined} onClick={() => app.setSearchOpen(false)}>
+            <Icon size={17} aria-hidden="true" />{label}
+          </Link>
+        ))}
+      </div></nav>
       <div className="ct-header-actions">
-        <span className="ct-gpu" role="status"><i className={app.online ? "online" : ""} />{app.online === null ? "Đang kiểm tra AI" : app.online ? "AI sẵn sàng" : "AI chưa kết nối"}</span>
-        <button className="ct-workspace-switch" onClick={() => setSettings(true)}><Settings2 size={16} /><span>Cài đặt</span></button>
-        <button className="ct-mobile-menu" aria-label={menu ? "Đóng điều hướng" : "Mở điều hướng"} aria-expanded={menu} onClick={() => setMenu(!menu)}>{menu ? <X /> : <Menu />}</button>
+        <button className="ct-workspace-switch" onClick={() => setSettings(true)} aria-label="Cài đặt"><Settings2 size={17} aria-hidden="true" /><span>Cài đặt</span></button>
       </div>
     </div></header>
-    <nav className={`ct-navigation ${menu ? "is-open" : ""}`} aria-label="Chức năng chính"><div>
-      {navigation.map(({ href, label, Icon }) => <Link key={href} href={href} aria-current={path === href || href === "/workspace/people" && path === "/workspace/journey" ? "page" : undefined} onClick={() => { setMenu(false); app.setSearchOpen(false); }}><Icon size={18} />{label}</Link>)}
-    </div></nav>
     <main id="main-content" className="ct-main">
       {app.error ? <div className="ct-message ct-error" role="alert"><span>{app.error}</span><button onClick={() => { app.setError(""); void app.refresh().catch(failure => app.setError(failure.message)); }}>Thử lại</button></div> : null}
       {children}
