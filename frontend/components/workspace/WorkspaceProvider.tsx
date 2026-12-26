@@ -6,7 +6,7 @@ import { EMPTY_OPERATIONS, type OperationsSnapshot } from "@/lib/operations-type
 import type { PublicDemoResult } from "@/lib/public-demo";
 
 const ACCESS_KEY = "campus-trace-workspace-v1";
-const REPLAY_KEY = "campus-trace-replay-v2";
+const REPLAY_KEY = "campus-trace-replay-v3";
 type Selection = { trackKey: string; cameraId: string; seconds: number; revision: number; trackId?: number } | null;
 type State = {
   access: WorkspaceAccess | null; data: WorkspaceSnapshot | null; jobId: string; job: JobView | null; notes: Review[];
@@ -16,7 +16,7 @@ type State = {
   setSelection: (value: Selection) => void; setError: (message: string) => void;
   create: (name: string) => Promise<void>; restore: (value: WorkspaceAccess) => Promise<void>;
   refresh: () => Promise<void>; mutate: (body: unknown) => Promise<void>; selectJob: (id: string) => void;
-  showReplay: () => Promise<void>; refreshJob: () => Promise<void>; jobAction: (method: "POST" | "DELETE") => Promise<void>;
+  showReplay: (scene?: "comparison" | "mall" | "campus") => Promise<void>; refreshJob: () => Promise<void>; jobAction: (method: "POST" | "DELETE") => Promise<void>;
   attach: (job: WorkspaceAccess, name: string, cameraIds?: Record<string, string>) => Promise<void>;
 };
 const Context = createContext<State | null>(null);
@@ -36,10 +36,12 @@ export function downloadJson(value: unknown, filename: string) {
   const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-async function replayResult() {
-  const result = await jsonApi<PublicDemoResult>("/demo/mars/result.json");
-  result.cameras = result.cameras.map(camera => ({ ...camera, name: `MARS · Camera ${camera.camera_id.replace(/^CAM-/, '')}`, media_path: `/demo/mars/${camera.media_path}`,
-    raw_media_path: camera.raw_media_path ? `/demo/mars/${camera.raw_media_path}` : undefined, timeline_known: false }));
+async function replayResult(scene: "comparison" | "mall" | "campus" = "comparison") {
+  if (scene === "comparison") return jsonApi<PublicDemoResult>("/demo/comparison-replay.json");
+  const root = scene === "campus" ? "/demo/campus-replay/" : "/demo/worker-replay/";
+  const result = await jsonApi<PublicDemoResult>(root + "result.json");
+  result.cameras = result.cameras.map(camera => ({ ...camera, media_path: root + camera.media_path,
+    raw_media_path: camera.raw_media_path ? root + camera.raw_media_path : undefined }));
   return result;
 }
 
@@ -50,6 +52,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<WorkspaceSnapshot | null>(null);
   const [jobId, setJobId] = useState("");
   const [job, setJob] = useState<JobView | null>(null);
+  const [defaultReplay, setDefaultReplay] = useState<JobView | null>(null);
   const [notes, setNotes] = useState<Review[]>([]);
   const [replay, setReplay] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -64,6 +67,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const snapshot = await jsonApi<WorkspaceSnapshot>(`/api/workspaces/${access.id}`, { headers: headers() });
     setData(snapshot);
   }, [access, headers]);
+  useEffect(() => {
+    let cancelled = false;
+    void replayResult().then(result => {
+      if (!cancelled) setDefaultReplay({ id: "sample-replay", status: "completed", stage: "Video mẫu đã phân tích",
+        progress: 1, worker_online: false, created_at: 0, updated_at: 0, result });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const showDefaultReplay = !loading && !jobId && !job && !data?.cameras.length && !!defaultReplay;
   const operations = access && opsState.owner === access.id ? opsState.data : EMPTY_OPERATIONS;
   const refreshOperations = useCallback(async () => {
     if (!access) return;
@@ -92,7 +104,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         const saved = JSON.parse(localStorage.getItem(ACCESS_KEY) ?? "null");
         if (saved && typeof saved.id === "string" && typeof saved.token === "string") setAccess(saved);
         else setLoading(false);
-        if (sessionStorage.getItem(REPLAY_KEY) === '1') void replayResult().then(result => {
+        const savedReplay = sessionStorage.getItem(REPLAY_KEY);
+        if (savedReplay) void replayResult(savedReplay === "campus" ? "campus" : savedReplay === "mall" ? "mall" : "comparison").then(result => {
           if (cancelled) return;
           setReplay(true); setJob({ id: "sample-replay", status: "completed", stage: "Kết quả mẫu lưu sẵn", progress: 1, worker_online: false, created_at: 0, updated_at: 0, result });
         }).catch(failure => { if (!cancelled) setError(failure.message); });
@@ -182,14 +195,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       loadGeneration.current++; setJob(null); setJobId(""); setNotes([]); setSelection(null); await refresh();
     } else await refreshJob();
   }
-  async function showReplay() {
+  async function showReplay(scene: "comparison" | "mall" | "campus" = "comparison") {
     const generation = ++loadGeneration.current;
-    const result = await replayResult();
+    const result = await replayResult(scene);
     if (generation !== loadGeneration.current) return;
     loadGeneration.current++; setReplay(true); setJobId(""); setNotes([]); setSelection(null);
-    sessionStorage.setItem(REPLAY_KEY, '1');
+    sessionStorage.setItem(REPLAY_KEY, scene);
     setJob({ id: "sample-replay", status: "completed", stage: "Kết quả mẫu lưu sẵn", progress: 1, worker_online: online === true, created_at: 0, updated_at: 0, result });
   }
-  return <Context.Provider value={{ access, data, jobId, job, notes, replay, loading, error, online, selection, searchOpen, setSearchOpen, operations, operationsLoading, refreshOperations, operate,
+  return <Context.Provider value={{ access, data, jobId, job: showDefaultReplay ? defaultReplay : job, notes, replay: replay || showDefaultReplay, loading, error, online, selection, searchOpen, setSearchOpen, operations, operationsLoading, refreshOperations, operate,
     setSelection, setError, create, restore, refresh, mutate, selectJob, showReplay, refreshJob, jobAction, attach }}>{children}</Context.Provider>;
 }

@@ -790,3 +790,39 @@
     background: #fff;
   }
 }
+/* The monitoring workspace keeps camera footage and the four daily tasks in focus. */
+@media (min-width: 1161px) {
+  .ct-app.ct-simple { grid-template-columns: 190px minmax(0, 1fr); }
+}
+.ct-simple .ct-navigation a { min-height: 48px; font-size: 14px; }
+.ct-simple .ct-nav-tail { margin-top: auto; }
+.ct-simple .ct-main:has(.ct-console-heading) .ct-simple-monitor {
+  grid-template-columns: minmax(0, 1fr);
+  height: auto;
+  min-height: 0;
+}
+.ct-simple .ct-main:has(.ct-console-heading) .ct-simple-monitor.has-details {
+  grid-template-columns: minmax(0, 1fr) minmax(270px, 310px);
+}
+.ct-simple .ct-camera-wall { grid-auto-rows: auto; }
+.ct-simple .ct-camera-tile .ct-trail-video,
+.ct-simple .ct-camera-tile .ct-monitor-player { aspect-ratio: 16 / 9; }
+.ct-simple .ct-camera-tile video { height: 100%; }
+.ct-simple .ct-monitor-rail { overflow: visible; }
+.ct-simple .ct-monitor-feeds { min-height: 0; }
+.ct-simple-search-options {
+  padding: 10px 14px;
+  border: 1px solid var(--ct-line);
+  border-radius: 5px;
+  background: var(--ct-panel);
+}
+.ct-simple-search-options > summary { cursor: pointer; font-size: 13px; color: var(--ct-muted); }
+.ct-simple-search-options[open] > summary { margin-bottom: 12px; }
+@media (max-width: 1100px) {
+  .ct-simple .ct-main:has(.ct-console-heading) .ct-simple-monitor.has-details { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .ct-simple .ct-header .ct-workspace-switch { display: inline-flex; }
+  .ct-simple .ct-wall-tools { width: 100%; }
+  .ct-simple .ct-wall-tools select { flex: 1 1 100%; }
+}

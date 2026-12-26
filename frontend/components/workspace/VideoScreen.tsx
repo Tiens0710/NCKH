@@ -2,19 +2,18 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Play, Upload, Radio, FileVideo, ArrowRight } from "lucide-react";
+import { Play, Upload, FileVideo, ArrowRight } from "lucide-react";
 import { DEMO_SAMPLES } from "@/lib/demo-samples";
 import type { WorkspaceAccess } from "@/lib/workspace-types";
-import { downloadJson, jsonApi, useWorkspace } from "./WorkspaceProvider";
+import { jsonApi, useWorkspace } from "./WorkspaceProvider";
 import { NeedWorkspace, ScreenTitle } from "./WorkspacePrimitives";
-import { gatewayConfig } from '@/lib/camera-connection';
 
 type FileRow = { file: File; cameraId: string; offset: string };
 type UploadJob = WorkspaceAccess & { uploads: { url: string; size: number }[] };
 const PENDING = 'campus-trace-pending-job';
 export function VideoScreen() {
   const app = useWorkspace(), router = useRouter();
-  const [mode, setMode] = useState<'sample' | 'upload' | 'rtsp'>('sample');
+  const [mode, setMode] = useState<'sample' | 'upload'>('upload');
   const [sampleId, setSampleId] = useState(DEMO_SAMPLES[0].id);
   const [rows, setRows] = useState<FileRow[]>([]);
   const [consent, setConsent] = useState(false);
@@ -74,12 +73,13 @@ export function VideoScreen() {
     } catch (failure) { app.setError((failure as Error).message); }
     finally { setBusy(false); }
   }
-  async function restoreCapture(file?: File) {
+  async function openResult(file?: File) {
     if (!file || !app.access) return;
     setBusy(true);
     try { if (file.size > 4096) throw new Error('File phiên camera không hợp lệ.'); const job = JSON.parse(await file.text());
-      if (job.kind !== 'outlier-camera-job') throw new Error('Chọn access.json do gateway tạo.');
-      await app.attach(job, name.trim() || 'Đoạn ghi camera RTSP');
+      if (job.kind !== 'outlier-camera-job') throw new Error('Chọn file quyền truy cập của phiên video.');
+      await app.attach(job, name.trim() || 'Phiên đã phân tích');
+      router.push('/workspace');
     } catch (failure) { app.setError((failure as Error).message); }
     finally { setBusy(false); }
   }
@@ -88,30 +88,28 @@ export function VideoScreen() {
     {!app.access ? <NeedWorkspace /> : null}
     {app.online === false ? <div className="ct-message"><span><strong>Máy chủ AI chưa kết nối.</strong> Bạn vẫn có thể xem video gốc, kết quả và lịch sử đã lưu. Cần khởi động tiến trình xử lý trên Kaggle để phân tích video mới.</span><button onClick={() => void app.showReplay().then(() => router.push('/workspace/people')).catch(failure => app.setError(failure.message))}>Xem kết quả mẫu</button></div> : null}
     <div className="ct-video-layout"><section className="ct-panel ct-input-panel">
-      <div className="ct-tabs" role="group" aria-label="Nguồn video">{([['sample', Play, 'Video mẫu'], ['upload', Upload, 'Tải video'], ['rtsp', Radio, 'Camera RTSP']] as const).map(([value, Icon, title]) => <button key={value} aria-pressed={mode === value} disabled={busy} onClick={() => setMode(value)}><Icon size={16} />{title}</button>)}</div>
-      <label className="ct-session-name">Tên phiên (tùy chọn)<input maxLength={120} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder="Ví dụ: cổng chính buổi sáng" /></label>
+      <div className="ct-tabs" role="group" aria-label="Nguồn video">{([['upload', Upload, 'Tải video'], ['sample', Play, 'Video mẫu']] as const).map(([value, Icon, title]) => <button key={value} aria-pressed={mode === value} disabled={busy} onClick={() => setMode(value)}><Icon size={16} />{title}</button>)}</div>
+      <details className="ct-simple-search-options"><summary>Tên phiên (tùy chọn)</summary><label className="ct-session-name">Tên phiên<input maxLength={120} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder="Ví dụ: cổng chính buổi sáng" /></label></details>
       {mode === 'sample' ? <>
         <label>Bộ video<select value={sampleId} disabled={busy} onChange={event => setSampleId(event.target.value)}>{DEMO_SAMPLES.filter(sample => !sample.research_only).map(sample => <option key={sample.id} value={sample.id}>{sample.title}</option>)}</select></label>
         <p className="ct-muted">{sample.cameras.length} nguồn video {sample.simulation ? 'mô phỏng' : 'ghi hình thực tế'} · {sample.duration_seconds} giây · đầu vào chưa xử lý</p>
         <div className="ct-raw-videos">{sample.cameras.map(camera => <article key={camera.file}><h3>{camera.name}</h3><video controls muted playsInline preload="metadata" poster={sample.attribution ? `/demo/samples/${camera.file.replace(/\.mp4$/, '.jpg')}` : undefined} src={`/demo/samples/${camera.file}`} /></article>)}</div>
         <details className="ct-source"><summary>Nguồn dữ liệu và phạm vi sử dụng</summary><p>{sample.description}</p><p>{sample.challenge}</p><p><a href={sample.source_url} target="_blank" rel="noreferrer">{sample.source_name}</a> · {sample.license}</p>{sample.attribution ? <p>{sample.attribution}</p> : null}<p>Chọn Bắt đầu phân tích để tạo yêu cầu xử lý mới. Việc phát video gốc không khởi chạy AI.</p></details>
-      </> : mode === 'upload' ? <>
+      </> : <>
         <label className="ct-upload-zone"><Upload size={24} /><strong>Chọn video từ máy</strong><span>2–3 file · MP4, MOV, AVI, MKV, WEBM · tối đa 48 MB/file</span><input multiple type="file" accept=".mp4,.mov,.avi,.mkv,.webm" disabled={busy} onChange={event => setRows(Array.from(event.target.files ?? []).map(file => ({ file, cameraId: '', offset: '' })))} /></label>
         {!app.data?.cameras.length ? <p className="ct-muted">Chưa có danh mục camera. Có thể phân tích theo tên file hoặc <Link className="ct-text-link" href="/workspace/cameras">thêm camera</Link> để lưu vị trí.</p> : null}
         {rows.map((row, index) => <fieldset className="ct-upload-row" key={`${row.file.name}-${index}`}><legend>{index + 1}. {row.file.name} · {(row.file.size / 1024 / 1024).toFixed(1)} MB</legend><label>Camera<select value={row.cameraId} disabled={busy} onChange={event => setRows(rows.map((item, position) => position === index ? { ...item, cameraId: event.target.value } : item))}><option value="">Theo tên video</option>{app.data?.cameras.map(camera => <option key={camera.id} value={camera.id}>{camera.name}</option>)}</select></label>
           <label>Bắt đầu từ mốc chung (giây)<input type="number" min="0" max="86400" step="any" value={row.offset} disabled={busy} onChange={event => setRows(rows.map((item, position) => position === index ? { ...item, offset: event.target.value } : item))} placeholder="Để trống nếu chưa xác định" /></label></fieldset>)}
         <p className="ct-caption">Phân tích tối đa 30 giây đầu với tần suất tối đa 10 khung hình/giây. Để trống mốc bắt đầu nếu chưa đồng bộ; thứ tự xuất hiện chỉ được xác định khi có dữ liệu thời gian phù hợp.</p>
         <label className="ct-checkbox"><input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />Tôi có quyền sử dụng video và đồng ý gửi dữ liệu đến hệ thống lưu trữ và xử lý AI.</label>
-      </> : <div className="ct-form-stack"><h2>Kết nối qua bộ thu tại trường</h2><p>Bộ kết nối camera (gateway) tiếp nhận luồng trong mạng nội bộ, ghi các đoạn video và gửi đến hệ thống AI. Thông tin đăng nhập RTSP được giữ trên máy thu.</p>
-        <p className="ct-muted">AI xử lý các clip đã gửi. Để xem nguồn camera trên web, thêm URL HLS trong <Link href="/workspace/cameras">Thiết lập camera</Link>. Khi chưa có thiết bị, dùng video mẫu.</p>
-        <button className="ct-button" onClick={() => { try { downloadJson(gatewayConfig(app.data?.cameras ?? [], location.origin), 'camera-gateway.json'); } catch (failure) { app.setError((failure as Error).message); } }}>Tải cấu hình gateway</button>
-        <label>Mở phiên do gateway gửi<input type="file" accept=".json,application/json" disabled={!app.access || busy} onChange={event => { void restoreCapture(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label></div>}
-      {mode !== 'rtsp' ? <div className="ct-submit-row"><button className="ct-button ct-primary" disabled={busy || !app.access || app.online !== true || !!processing || mode === 'upload' && (!consent || rows.length < 2 || rows.length > 3)} onClick={() => void start()}><Play size={16} />{busy ? 'Đang gửi…' : 'Bắt đầu phân tích'}</button><span className="ct-muted" role="status">{progress || (processing ? 'Có phiên đang xử lý, hãy đợi hoàn thành.' : 'Yêu cầu được gửi khi chọn Bắt đầu phân tích.')}</span></div> : null}
+      </>}
+      <details className="ct-simple-search-options"><summary>Mở kết quả đã chạy</summary><label className="ct-file-control">Chọn tệp quyền truy cập<input type="file" accept=".json,application/json" disabled={!app.access || busy} onChange={event => { void openResult(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label></details>
+      <div className="ct-submit-row"><button className="ct-button ct-primary" disabled={busy || !app.access || app.online !== true || !!processing || mode === 'upload' && (!consent || rows.length < 2 || rows.length > 3)} onClick={() => void start()}><Play size={16} />{busy ? 'Đang gửi…' : 'Bắt đầu phân tích'}</button><span className="ct-muted" role="status">{progress || (processing ? 'Có phiên đang xử lý, hãy đợi hoàn thành.' : 'Yêu cầu được gửi khi chọn Bắt đầu phân tích.')}</span></div>
       {pending && app.access ? <div className="ct-message"><span>Quyền truy cập phiên vừa tạo vẫn được giữ để phục hồi.</span><button disabled={busy} onClick={() => { setBusy(true); void app.attach(pending, name.trim() || 'Phiên khôi phục').then(clearPending).catch(failure => app.setError(failure.message)).finally(() => setBusy(false)); }}>Mở lại phiên</button></div> : null}
     </section><aside className="ct-panel ct-processing-panel"><div className="ct-section-head"><h2>Phiên đang mở</h2><FileVideo size={18} /></div>
       {app.job && !app.replay ? <><strong>{app.data?.jobs.find(job => job.id === app.jobId)?.name ?? 'Phiên video'}</strong><p>{app.job.stage}</p><progress max="1" value={app.job.progress} aria-label="Tiến độ xử lý" /><p className="ct-progress-value">{Math.round(app.job.progress * 100)}%</p>{app.job.message ? <p role="alert">{app.job.message}</p> : null}
         {app.job.asset_status === 'rendering' ? <p className="ct-muted" role="status">Khung bao đã hiện trên video gốc. File MP4 có khung đang được dựng ở nền.</p> : app.job.asset_status === 'failed' ? <p className="ct-muted" role="status">Kết quả và khung bao trên web vẫn dùng được; file MP4 có khung chưa dựng xong.</p> : null}
-        {app.job.status === 'completed' ? <Link href="/workspace/people" className="ct-button ct-primary">Xem kết quả phát hiện<ArrowRight size={16} /></Link> : app.job.status === 'uploading' ? <><p className="ct-muted">Tải lên chưa hoàn tất. Chọn lại video theo thứ tự ban đầu trong mục Tải video để tiếp tục. Nếu các tệp đã tải xong, chọn Xác nhận video đã tải.</p><button disabled={busy || !rows.length} onClick={() => void resume()}>Tiếp tục tải cùng phiên</button><button disabled={busy} onClick={() => void app.jobAction('POST').catch(failure => app.setError(failure.message))}>Xác nhận video đã tải</button></> : <p className="ct-muted">Trạng thái cập nhật tự động. Không cần bấm chạy lại trên web.</p>}</> : <><p>Chưa có phiên phân tích đang mở.</p></>}
+        {app.job.status === 'completed' ? <Link href="/workspace" className="ct-button ct-primary">Xem kết quả trên camera<ArrowRight size={16} /></Link> : app.job.status === 'uploading' ? <><p className="ct-muted">Tải lên chưa hoàn tất. Chọn lại video theo thứ tự ban đầu trong mục Tải video để tiếp tục. Nếu các tệp đã tải xong, chọn Xác nhận video đã tải.</p><button disabled={busy || !rows.length} onClick={() => void resume()}>Tiếp tục tải cùng phiên</button><button disabled={busy} onClick={() => void app.jobAction('POST').catch(failure => app.setError(failure.message))}>Xác nhận video đã tải</button></> : <p className="ct-muted">Trạng thái cập nhật tự động. Không cần bấm chạy lại trên web.</p>}</> : <><p>Chưa có phiên phân tích đang mở.</p></>}
 
     </aside></div>
   </>;

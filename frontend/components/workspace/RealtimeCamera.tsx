@@ -11,7 +11,7 @@ export function RealtimeCamera({ connection, name }: { connection: RealtimeConne
     const controller = new AbortController();
     async function poll() {
       try {
-        const response = await fetch(connection.url, { headers: { Authorization: `Bearer ${connection.token}` }, cache: 'no-store', redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]) });
+        const response = await fetch(connection.url, { headers: connection.token ? { Authorization: `Bearer ${connection.token}` } : undefined, cache: 'no-store', redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]) });
         if (!response.ok) throw new Error(response.status === 401 ? 'Khóa đọc AI không hợp lệ.' : 'Gateway AI chưa sẵn sàng.');
         const text = await response.text();
         if (text.length > 1000000) throw new Error('Phản hồi gateway quá lớn.');
