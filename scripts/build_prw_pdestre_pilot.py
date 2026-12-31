@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from inspect_pdestre_tar import fetch_members
-from notebooks.prw_pdestre_prepare import prepare, write_json
+from notebooks.people.prw_pdestre_prepare import prepare, write_json
 
 
 def main():

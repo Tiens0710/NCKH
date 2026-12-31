@@ -2,14 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Maximize2, Minimize2, Play, Pause, Search, MapPinned, Video, X } from "lucide-react";
-import { DEMO_SAMPLES } from "@/lib/demo-samples";
+import { Maximize2, Minimize2, Play, Pause, Video, X } from "lucide-react";
 import type { DemoCamera } from "@/lib/public-demo";
-import { appearances, cameraJourney, seconds, type Appearance } from "@/lib/evidence";
+import { appearances, cameraJourney, type Appearance } from "@/lib/evidence";
 import { CameraVideo, type EvidenceCue } from './CameraVideo';
-import { TrackPortrait } from './TrackPortrait';
-import { CampusExplorer } from './CampusExplorer';
-import { PeopleScreen } from './PeopleScreen';
+import { LiveDemoUpload } from "@/components/LiveDemoUpload";
 import { Modal } from './Modal';
 import { useWorkspace } from "./WorkspaceProvider";
 import { HlsStream } from './HlsStream';
@@ -21,25 +18,31 @@ type Feed = { zone?: string; id: string; name: string; src?: string; stream?: bo
 export function MonitorScreen() {
   const app = useWorkspace();
   const [selectedId, setSelectedId] = useState('');
-  const [mapOpen, setMapOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [grid, setGrid] = useState("auto");
   const [fullscreen, setFullscreen] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const wall = useRef<HTMLElement>(null);
-  const [wallError, setWallError] = useState("");
   useEffect(() => {
     const update = () => setFullscreen(document.fullscreenElement === wall.current);
     document.addEventListener("fullscreenchange", update);
     return () => document.removeEventListener("fullscreenchange", update);
   }, []);
-  async function toggleFullscreen(element: HTMLElement | null) {
+  useEffect(() => {
+    if (!expanded) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpanded(null); };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [expanded]);
+  async function toggleFullscreen(element: HTMLElement | null, target: string) {
     if (!element) return;
-    setWallError("");
     try {
       if (document.fullscreenElement === element) await document.exitFullscreen();
-      else await element.requestFullscreen();
+      else if (expanded === target) setExpanded(null);
+      else if (document.fullscreenEnabled) await element.requestFullscreen();
+      else setExpanded(target);
     } catch {
-      setWallError("Trình duyệt không mở được chế độ toàn màn hình.");
+      setExpanded(target);
     }
   }
   function controlPlayback() {
@@ -47,120 +50,117 @@ export function MonitorScreen() {
     for (const tile of Object.values(tiles.current)) for (const player of tile?.querySelectorAll('video') ?? []) { if (next) player.pause(); else void player.play().catch(() => {}); }
     setPaused(next);
   }
-  const { searchOpen, setSearchOpen } = app;
   const [showRecording, setShowRecording] = useState(true);
-  const [clipState, setClipState] = useState<{ source: string; cues: Record<string, EvidenceCue> }>({ source: '', cues: {} });
   const tiles = useRef<Record<string, HTMLElement | null>>({});
   const configured = app.data?.cameras ?? [];
   const hasStreams = configured.some(camera => camera.connection?.stream_url || camera.connection?.realtime_url);
   const result = (!hasStreams || showRecording) ? app.job?.result : undefined;
-  const sourceId = result ? result.cameras[0]?.media_path ?? app.job?.id ?? '' : 'configured';
   const rows = useMemo(() => result ? appearances(result) : [], [result]);
   const reference = rows.find(row => row.track.track_key === app.selection?.trackKey);
   const personKey = reference?.track.track_key ?? '';
-  const cues = clipState.source === sourceId ? clipState.cues : {};
+  const selection = app.selection;
+  const selectedCue = reference && selection ? {
+    seconds: Math.max(0, Math.min(selection.seconds, reference.camera.duration_seconds - .01)),
+    until: Math.min(reference.camera.duration_seconds, Math.max(selection.seconds + .25, reference.last + 1 / Math.max(1, reference.camera.fps))),
+    revision: selection.revision,
+    pause: true,
+  } : undefined;
   const journey = useMemo(() => result && personKey ? cameraJourney(result, app.notes, personKey) : null, [result, app.notes, personKey]);
-  const ObservationList = journey?.synchronized ? 'ol' : 'ul';
+  const linked = journey?.rows.filter(row => row.camera.camera_id !== reference?.camera.camera_id) ?? [];
+  function linkedCue(cameraId: string): EvidenceCue | undefined {
+    const row = linked.find(item => item.camera.camera_id === cameraId);
+    if (!row || !selection || !reference) return;
+    const sharedTime = selection.seconds + reference.camera.timeline_start_seconds - row.camera.timeline_start_seconds;
+    const time = journey?.synchronized && sharedTime >= row.first && sharedTime <= row.last ? sharedTime : row.first;
+    return { seconds: time, until: row.last, revision: selection.revision, pause: true };
+  }
+  const link = result?.links.find(item => linked.some(row =>
+    (item.from_track === personKey && item.to_track === row.track.track_key) ||
+    (item.to_track === personKey && item.from_track === row.track.track_key)));
+  const method = link?.method === "body_reid" ? "Body Re-ID" : link?.method === "face" ? "Khuôn mặt" : link?.method === "clothing" ? "Trang phục" : undefined;
   const index = app.data?.jobs.find(job => job.id === app.jobId);
-  const sample = DEMO_SAMPLES[0];
-  const allFeeds: Feed[] = result ? result.cameras.map(camera => {
+  const feeds: Feed[] = result ? result.cameras.map(camera => {
     const config = index?.camera_snapshots?.[camera.camera_id];
     return { id: camera.camera_id, name: config?.name ?? camera.name, zone: config?.zone, src: camera.raw_media_path ?? camera.media_path,
       location: camera.location ?? config?.location, analysis: camera };
-  }) : configured.length ? configured.map(camera => ({ id: camera.id, name: camera.name, zone: camera.zone, location: camera.location, src: camera.connection?.stream_url, stream: !!camera.connection?.stream_url, pendingRtsp: camera.source === 'rtsp', realtime: camera.connection?.realtime_url ? { url: camera.connection.realtime_url, token: camera.connection.realtime_token! } : undefined }))
-    : sample.cameras.map((camera, i) => ({ id: `sample-${i}`, name: camera.name, src: `/demo/samples/${camera.file}`, poster: `/demo/samples/${camera.file.replace(/\.mp4$/, '.jpg')}` }));
-  const feeds = allFeeds;
-  const sampleMode = !!(result && app.replay) || (!result && !configured.length);
+  }) : configured.map(camera => ({ id: camera.id, name: camera.name, zone: camera.zone, location: camera.location, src: camera.connection?.stream_url, stream: !!camera.connection?.stream_url, pendingRtsp: camera.source === 'rtsp', realtime: camera.connection?.realtime_url ? { url: camera.connection.realtime_url, token: camera.connection.realtime_token! } : undefined }));
+  const sampleMode = app.job?.id === "sample-replay";
   const autoColumns = feeds.length <= 1 ? 1 : feeds.length <= 4 ? 2 : feeds.length <= 9 ? 3 : 4;
-  const columns = grid === "auto" ? autoColumns : Math.min(feeds.length || 1, Number(grid));
+  const columns = autoColumns;
   const sourceLabel = sampleMode ? "Video mẫu" : result ? "Phát lại" : "Nguồn đã cấu hình";
-  function openEvidence(row: Appearance) {
-    const duration = row.camera.duration_seconds;
-    const start = Math.max(0, Math.min(row.first, Math.max(0, duration - .01)));
+  function selectPerson(cameraId: string, trackId: number, time: number) {
+    const row = rows.find(item => item.camera.camera_id === cameraId && item.track.local_track_id === trackId);
+    if (!row) return;
     const revision = (app.selection?.revision ?? 0) + 1;
-    setSelectedId(row.camera.camera_id);
-    setClipState(previous => ({ source: sourceId, cues: { ...(previous.source === sourceId ? previous.cues : {}), [row.camera.camera_id]: { seconds: start, until: Math.min(duration, Math.max(start + .25, row.last + 1 / Math.max(1, row.camera.fps))), revision } } }));
-    app.setSelection({ trackKey: row.track.track_key, cameraId: row.camera.camera_id, trackId: row.track.local_track_id, seconds: start, revision });
-    tiles.current[row.camera.camera_id]?.scrollIntoView({ block: 'nearest' });
-  }
-  function clearClip(id: string) {
-    setClipState(previous => ({ source: sourceId, cues: Object.fromEntries(Object.entries(previous.cues).filter(([key]) => key !== id)) }));
-    const player = tiles.current[id]?.querySelector('video'); if (player) { player.currentTime = 0; void player.play().catch(() => {}); }
+    setSelectedId(cameraId);
+    setPaused(true);
+    for (const tile of Object.values(tiles.current)) tile?.querySelector("video")?.pause();
+    app.setSelection({ trackKey: row.track.track_key, cameraId, trackId, seconds: time, revision });
   }
   return <>
-    <div className="ct-monitor-heading ct-console-heading">
-      <div>
-        <h1>Giám sát khuôn viên</h1>
-        <p className="ct-location-line">Đại học Cần Thơ · Khu II</p>
+    <div className="ct-monitor-heading ct-console-heading ct-quick-actions">
+      <div><h1>Giám sát</h1><p className="ct-location-line">{sampleMode ? "Khu thử nghiệm · Video ghi sẵn" : "Campus Trace"}</p></div>
+      <div className="ct-main-actions">
+        {sampleMode ? <button type="button" className="ct-button" onClick={app.closeReplay}>Về giám sát</button> : null}
+        <button type="button" className="ct-button ct-primary" onClick={() => setAnalysisOpen(true)}>Tải video lên</button>
       </div>
-      <span className="ct-operator-health" role="status" data-online={app.online === true}>
-        <i aria-hidden="true" />{app.online === null ? "Đang kiểm tra worker AI" : app.online ? "Worker AI sẵn sàng" : "Worker AI chưa kết nối"}
-      </span>
     </div>
-    {searchOpen ? <Modal titleId="person-search-title" className="ct-search-drawer" onClose={() => setSearchOpen(false)}><div className="ct-drawer-head"><h2 id="person-search-title">Tìm người</h2><button aria-label="Đóng tìm người" onClick={() => setSearchOpen(false)}><X size={20} /></button></div><PeopleScreen embedded resultOverride={result ?? null} onLoadSample={async () => { await app.showReplay(); setShowRecording(true); }} onInspect={row => { openEvidence(row); setSearchOpen(false); requestAnimationFrame(() => tiles.current[row.camera.camera_id]?.focus({ preventScroll: true })); }} /></Modal> : null}
-    <div className={`ct-monitor-layout ct-simple-monitor${mapOpen || reference ? " has-details" : ""}`}>
-      <section ref={wall} className="ct-monitor-feeds ct-video-wall" aria-label="Tường camera">
+    {analysisOpen ? <Modal titleId="clip-analysis-title" className="ct-analysis-dialog" onClose={() => setAnalysisOpen(false)}>
+      <div className="ct-section-head"><h2 id="clip-analysis-title">Tải video lên</h2><button aria-label="Đóng" onClick={() => setAnalysisOpen(false)}><X size={20} /></button></div>
+      <LiveDemoUpload onView={async access => { await app.openGuest(access); setShowRecording(true); setAnalysisOpen(false); }} />
+    </Modal> : null}
+    {feeds.length === 0 ? <section className="ct-panel ct-empty ct-source-empty">
+      <Video size={28} aria-hidden="true" />
+      <h2>{app.loading ? "Đang tải nguồn video…" : "Chưa có nguồn video"}</h2>
+      {!app.loading ? <>
+        <p>Kết nối camera để giám sát, hoặc tải video ghi sẵn để phân tích.</p>
+        <Link href="/workspace/cameras" className="ct-button">Kết nối camera</Link>
+        <button type="button" className="ct-button" onClick={() => void app.showReplay("muvi").catch(failure => app.setError(failure.message))}>Mở khu thử nghiệm</button>
+      </> : null}
+    </section> : <div className="ct-monitor-layout ct-simple-monitor">
+      <section ref={wall} className={`ct-monitor-feeds ct-video-wall${expanded === "wall" ? " is-expanded" : ""}`} aria-label="Tường camera">
         <div className="ct-wall-head">
           <div className="ct-wall-title">
             <h2>{sourceLabel}</h2>
             <span role="status">{feeds.length} nguồn</span>
           </div>
           <div className="ct-wall-tools">
-            <select aria-label="Chọn cảnh mẫu" value="" onChange={event => {
+            {sampleMode ? <select aria-label="Đổi cảnh" value="" onChange={event => {
               const scene = event.target.value;
-              if (scene === "comparison" || scene === "mall" || scene === "campus") void app.showReplay(scene).then(() => { setShowRecording(true); setPaused(false); }).catch(failure => app.setError(failure.message));
-            }}><option value="" disabled>Chọn video mẫu</option><option value="comparison">Trung tâm thương mại và khuôn viên</option><option value="mall">Trung tâm thương mại</option><option value="campus">Khuôn viên trường</option></select>
-            {hasStreams && app.job?.result ? <button onClick={() => { setShowRecording(!showRecording); setPaused(false); }}>{showRecording ? 'Camera trực tiếp' : 'Kết quả đã mở'}</button> : null}
-            <label className="ct-grid-picker">
-              <span className="ct-sr-only">Bố cục camera</span>
-              <select value={grid} onChange={event => setGrid(event.target.value)}>
-                <option value="auto">Bố cục tự động</option>
-                <option value="1">1 cột</option>
-                <option value="2">2 cột</option>
-                <option value="3">3 cột</option>
-              </select>
-            </label>
-            <div className="ct-wall-buttons" role="group" aria-label="Điều khiển tường camera">
+              if (scene === "muvi" || scene === "mall" || scene === "school") {
+                void app.showReplay(scene).then(() => { setShowRecording(true); setPaused(false); }).catch(failure => app.setError(failure.message));
+              }
+            }}><option value="" disabled>Đổi cảnh</option><option value="muvi">Giao lộ MuVi</option><option value="mall">Trung tâm thương mại</option><option value="school">Khuôn viên trường</option></select> : null}
+            {hasStreams && app.job?.result ? <button onClick={() => { setShowRecording(!showRecording); setPaused(false); }}>{showRecording ? 'Camera trực tiếp' : 'Video đã phân tích'}</button> : null}
+            <div className="ct-wall-buttons" role="group" aria-label="Điều khiển camera">
             <button type="button" onClick={controlPlayback} disabled={!feeds.some(feed => feed.src && !feed.realtime)} aria-label={paused ? "Phát các video" : "Tạm dừng các video"} title={paused ? "Phát các video" : "Tạm dừng các video"}>{paused ? <Play size={17}/> : <Pause size={17}/>}</button>
-            {!fullscreen ? <>
-              <button type="button" onClick={() => setMapOpen(!mapOpen)} aria-expanded={mapOpen} aria-label="Bản đồ" title="Bản đồ"><MapPinned size={17}/></button>
-              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Tìm người trong video đang xem" title="Tìm người"><Search size={17}/></button>
-            </> : null}
-            <button type="button" onClick={() => void toggleFullscreen(wall.current)} aria-label={fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"} title={fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}>{fullscreen ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}</button>
+            <button type="button" onClick={() => void toggleFullscreen(wall.current, "wall")} aria-label={fullscreen || expanded === "wall" ? "Thoát toàn màn hình" : "Toàn màn hình"}>{fullscreen || expanded === "wall" ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}</button>
             </div>
           </div>
         </div>
-        {wallError ? <p className="ct-wall-error" role="alert">{wallError}</p> : null}
         <div className="ct-camera-wall" data-columns={columns}>{feeds.map(camera => {
           const observation = journey?.rows.find(row => row.camera.camera_id === camera.id);
-          return <article key={camera.id} ref={element => { tiles.current[camera.id] = element; }} tabIndex={-1} className={`ct-camera-tile${selectedId === camera.id ? ' is-selected' : ''}`} aria-label={camera.name}>
+          return <article key={camera.id} ref={element => { tiles.current[camera.id] = element; }} tabIndex={-1} className={`ct-camera-tile${selectedId === camera.id ? ' is-selected' : ''}${expanded === camera.id ? ' is-expanded' : ''}`} aria-label={camera.name}>
             <div className="ct-feed-heading">
               <h3 title={camera.name}>{camera.name}</h3>
               <span className="ct-feed-mode" data-mode={camera.realtime || camera.stream ? "stream" : camera.src ? "recording" : "waiting"}>
                 {observation?.relationship === 'candidate' ? 'Đề xuất AI' : camera.realtime ? 'Luồng AI' : camera.stream ? 'HLS' : camera.pendingRtsp ? 'Chờ kết nối' : camera.analysis ? 'Đã phân tích' : camera.src ? 'Ghi sẵn' : 'Chưa có video'}
               </span>
-              {camera.src || camera.realtime ? <button type="button" aria-label={`Toàn màn hình ${camera.name}`} title="Toàn màn hình hoặc thu nhỏ" onClick={() => void toggleFullscreen(tiles.current[camera.id])}><Maximize2 size={16} /></button> : null}
+              {camera.src || camera.realtime ? <button type="button" aria-label={`Toàn màn hình ${camera.name}`} title="Toàn màn hình hoặc thu nhỏ" onClick={() => void toggleFullscreen(tiles.current[camera.id], camera.id)}><Maximize2 size={16} /></button> : null}
             </div>
-            {camera.realtime ? <RealtimeCamera key={camera.realtime.url} connection={camera.realtime} name={camera.name} /> : camera.src ? camera.stream ? <HlsStream key={camera.src} src={camera.src} name={camera.name} /> : <CameraVideo key={camera.src} src={camera.src} poster={camera.poster} name={camera.name} analysis={camera.analysis} trackIds={journey?.rows.filter(row => row.camera.camera_id === camera.id).map(row => row.track.local_track_id) ?? []} showTrail={!!reference} cue={cues[camera.id]} /> : <div className="ct-monitor-empty"><Video size={24} /><p>{camera.pendingRtsp ? 'Đang chờ luồng HLS từ bộ kết nối camera' : 'Chưa có video'}</p><Link className="ct-button" href='/workspace/cameras'>Thiết lập camera</Link></div>}
-            {observation ? <div className="ct-feed-evidence"><button onClick={() => openEvidence(observation)}><Play size={13} />{seconds(observation.first)}–{seconds(observation.last)} · Xem đoạn</button>{cues[camera.id] ? <button onClick={() => clearClip(camera.id)}>Xem toàn bộ</button> : null}</div> : null}
+            {camera.realtime ? <RealtimeCamera key={camera.realtime.url} connection={camera.realtime} name={camera.name} /> : camera.src ? camera.stream ? <HlsStream key={camera.src} src={camera.src} name={camera.name} /> : <CameraVideo key={camera.src} src={camera.src} poster={camera.poster} name={camera.name} analysis={camera.analysis} trackIds={journey?.rows.filter(row => row.camera.camera_id === camera.id).map(row => row.track.local_track_id) ?? []} showTrail={false} onSelectTrack={(id, time) => selectPerson(camera.id, id, time)} cue={selection?.cameraId === camera.id ? selectedCue : linkedCue(camera.id)} /> : <div className="ct-monitor-empty"><Video size={24} /><p>{camera.pendingRtsp ? 'Đang chờ luồng HLS từ bộ kết nối camera' : 'Chưa có video'}</p><Link className="ct-button" href='/workspace/cameras'>Thiết lập camera</Link></div>}
           </article>;
         })}</div>
-        <div className="ct-wall-footer"><span>{sampleMode ? !result && sample.synchronized === false ? 'P-DESTRE · góc quay UAV · 3 phiên ghi hình độc lập, chưa đồng bộ' : 'Video mẫu · chưa kết nối camera tại trường' : result ? 'Phát lại video của phiên đã lưu' : configured.some(camera => camera.connection?.realtime_url) ? 'Phân tích tự động qua bộ kết nối · độ trễ hiển thị tại từng camera' : hasStreams ? 'Luồng HLS chỉ phát video · cần kết nối máy chủ AI để phân tích' : 'Nguồn camera đã cấu hình'}</span></div>
-        {result && app.replay ? <details className="ct-source-credit"><summary>Nguồn video và giấy phép</summary><p>{result.source.name} · <a href={result.source.url} target="_blank" rel="noreferrer">Nguồn dữ liệu</a></p>{result.source.name.includes("PersonPath22") ? <p><a href="https://amazon-science.github.io/tracking-dataset/personpath22.html">PersonPath22 (ECCV 2022)</a> · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a></p> : null}{result.source.name.includes("P-DESTRE") || result.source.url.includes("p-destre") ? <p>P-DESTRE (IEEE TIFS 2020) · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></p> : null}</details> : null}
-        {!result && !configured.length ? <details className="ct-source-credit"><summary>Nguồn video và giấy phép sử dụng</summary><p>{sample.attribution ?? sample.source_name} <a href={sample.source_url} target="_blank" rel="noreferrer">Nguồn dữ liệu</a> · <a href={sample.license_url ?? sample.source_url} target="_blank" rel="noreferrer">{sample.license}</a></p><p>{sample.changes}</p></details> : null}
+        {result ? <div className="ct-person-selection" aria-live="polite">
+          {reference ? <><strong>{linked.length && reference.track.global_person_id ? reference.track.global_person_id + " · " : ""}{reference.camera.name} / L{reference.track.local_track_id}</strong>
+            <span>{linked.length ? linked.map(row => `${row.camera.name} / L${row.track.local_track_id}`).join(", ") + (method ? ` · Ghép bằng ${method === "Body Re-ID" ? "ngoại hình" : method.toLowerCase()}` : "") : "Chưa có gợi ý ở camera khác"}</span>
+            <button type="button" onClick={() => { app.setSelection(null); setSelectedId(""); }}>Bỏ chọn</button></>
+            : <span>Bấm vào khung người để xem ghép giữa các camera.</span>}
+        </div> : null}
+        <div className="ct-wall-footer"><span>{sampleMode ? "Kết quả thử nghiệm từ video ghi sẵn" : result ? 'Phát lại video của phiên đã lưu' : configured.some(camera => camera.connection?.realtime_url) ? 'Phân tích tự động qua bộ kết nối · độ trễ hiển thị tại từng camera' : hasStreams ? 'Luồng HLS chỉ phát video · cần kết nối máy chủ AI để phân tích' : 'Nguồn camera đã cấu hình'}</span></div>
+        {result && app.replay ? <details className="ct-source-credit"><summary>Nguồn video và giấy phép</summary><p>{result.source.name}{result.source.url ? <> · <a href={result.source.url} target="_blank" rel="noreferrer">Nguồn dữ liệu</a></> : null}{result.source.url.includes("multi-view-pedestrian-tracking") ? <> · <a href="https://creativecommons.org/licenses/by-nc/3.0/">CC BY-NC 3.0</a> · Có thêm khung phát hiện</> : null}</p>{result.source.name.includes("PersonPath22") ? <p><a href="https://amazon-science.github.io/tracking-dataset/personpath22.html">PersonPath22 (ECCV 2022)</a> · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a></p> : null}{result.source.name.includes("P-DESTRE") || result.source.url.includes("p-destre") ? <p>P-DESTRE (IEEE TIFS 2020) · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></p> : null}</details> : null}
         {!result && app.job && app.job.status !== 'completed' ? <p className="ct-caption" role="status">{app.job.stage}</p> : null}
       </section>
-      {mapOpen || reference ? <aside className="ct-monitor-rail" aria-label="Bản đồ và lần xuất hiện">
-        {mapOpen ? <section className="ct-monitor-map"><div className="ct-section-head"><h2>Bản đồ Khu II</h2><button aria-label="Đóng bản đồ" onClick={() => setMapOpen(false)}><X size={16} /></button></div>
-          <CampusExplorer key={sourceId || 'raw-samples'} cameras={feeds.map(camera => ({ ...camera, observation: journey?.rows.find(row => row.camera.camera_id === camera.id) }))} edges={journey?.edges ?? []} selectedId={selectedId} onOpenGrid={id => { const row = journey?.rows.find(row => row.camera.camera_id === id); if (row) openEvidence(row); else { setSelectedId(id); tiles.current[id]?.scrollIntoView({ block: 'nearest' }); tiles.current[id]?.focus({ preventScroll: true }); } }} />
-          <p className="ct-map-note">{feeds.some(camera => camera.location) ? 'Chọn camera để xem video.' : 'Camera chưa có tọa độ tại trường.'} <Link href="/workspace/cameras">Thiết lập</Link></p>
-        </section> : null}
-        {reference && journey ? <section className="ct-monitor-route"><div className="ct-section-head"><h2>Người đã chọn</h2><button aria-label="Bỏ chọn người" onClick={() => { Object.keys(cues).forEach(clearClip); setClipState({ source: sourceId, cues: {} }); app.setSelection(null); setSelectedId(""); }}> <X size={16} /></button></div>
-          <section className="ct-reference-person"><TrackPortrait row={reference} /><div><h3>{reference.camera.name} · L{reference.track.local_track_id}</h3><p>Áo {reference.track.clothing_colors?.upper?.label ?? 'chưa rõ'} · Quần {reference.track.clothing_colors?.lower?.label ?? 'chưa rõ'}</p><p>Khuôn mặt: {reference.track.face?.status === 'available' ? 'Có mẫu đạt chất lượng' : 'Chưa có mẫu đạt chất lượng'}</p></div></section>
-          <ObservationList className="ct-observation-list">{journey.rows.map(row => <li key={row.track.track_key} data-relationship={row.relationship}><button className="ct-evidence-jump" onClick={() => openEvidence(row)}><TrackPortrait row={row} /><span><strong>{row.camera.name}</strong><span className="ct-observation-time">{seconds(row.first)}–{seconds(row.last)}</span><small>{row.relationship === 'candidate' ? 'Đề xuất từ AI · chờ xác nhận' : row.relationship === 'confirmed' ? 'Đã xác nhận' : 'Người tham chiếu'}</small></span><Play size={14} /></button></li>)}</ObservationList>
-          <Link className="ct-button" href="/workspace/journey">Xem hành trình</Link>
-        </section> : null}
-      </aside> : null}
-    </div>
+    </div>}
   </>;
 }

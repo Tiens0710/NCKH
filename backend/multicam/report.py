@@ -45,7 +45,7 @@ def track_rows(result: dict) -> list[dict]:
     return rows
 
 
-def draw_observations(image: np.ndarray, detections: list[dict]) -> np.ndarray:
+def draw_observations(image: np.ndarray, detections: list[dict], face_boxes=()) -> np.ndarray:
     image = image.copy()
     for detection in detections:
         x1, y1, x2, y2 = map(lambda value: int(round(value)), detection["xyxy"])
@@ -61,6 +61,9 @@ def draw_observations(image: np.ndarray, detections: list[dict]) -> np.ndarray:
             cv2.rectangle(image, (left, top), (left + size[0] + 8, top + 21), (18, 25, 35), -1)
             cv2.putText(image, text, (left + 4, top + 15), cv2.FONT_HERSHEY_SIMPLEX,
                         .45, (245, 245, 245), 1, cv2.LINE_AA)
+    for box in face_boxes:
+        x1, y1, x2, y2 = map(round, box)
+        cv2.rectangle(image, (x1, y1), (x2, y2), (245, 190, 65), 2)
     return image
 
 
@@ -86,7 +89,8 @@ def render_videos(result: dict, output: Path) -> None:
                 while selected + 1 < len(frames) and frames[selected + 1]["time_seconds"] <= seconds + 1e-6:
                     selected += 1
                 if selected >= 0 and seconds - frames[selected]["time_seconds"] <= max_age:
-                    image = draw_observations(image, frames[selected]["detections"])
+                    frame = frames[selected]
+                    image = draw_observations(image, frame["detections"], frame.get("face_boxes", ()))
                 writer.write(image)
                 position += 1
         finally:

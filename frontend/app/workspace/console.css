@@ -945,22 +945,55 @@
 .ct-simple .ct-video-wall:fullscreen { max-width: none; border: 0; border-radius: 0; }
 .ct-simple .ct-video-wall:fullscreen .ct-camera-wall { flex: 1; min-height: 0; }
 .ct-simple .ct-video-wall .ct-camera-tile:fullscreen .ct-trail-video { aspect-ratio: auto; }
+.ct-simple :is(.ct-video-wall, .ct-camera-tile).is-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+}
+.ct-simple .ct-video-wall.is-expanded .ct-camera-wall { flex: 1; min-height: 0; }
+.ct-simple .ct-camera-tile.is-expanded .ct-trail-video { flex: 1; min-height: 0; aspect-ratio: auto; }
 
 @media (max-width: 700px) {
   .ct-simple.ct-glass .ct-header-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    flex-wrap: wrap;
     gap: 3px 8px;
     height: auto;
     padding: 6px 12px 5px;
   }
   .ct-app.ct-glass.ct-simple { grid-template-rows: auto minmax(0, 1fr); }
-  .ct-simple.ct-glass .ct-header-actions { grid-column: 2; grid-row: 1; }
   .ct-simple.ct-glass .ct-header .ct-workspace-switch { min-height: 44px; }
-  .ct-simple.ct-glass .ct-top-nav { grid-column: 1 / -1; }
   .ct-simple.ct-glass .ct-top-nav a { min-height: 44px; }
   .ct-simple .ct-video-wall .ct-camera-wall[data-columns] { grid-template-columns: minmax(0, 1fr); padding: 8px; gap: 8px; }
   .ct-simple .ct-video-wall .ct-wall-head { padding: 10px; }
   .ct-simple .ct-video-wall .ct-wall-tools select { max-width: 100%; }
   .ct-simple .ct-video-wall .ct-wall-buttons button { min-width: 42px; min-height: 42px; }
 }
+.ct-simple .ct-analysis-dialog { max-width: 680px; }
+.ct-analysis-dialog .pd-upload { padding: 0; border: 0; color: inherit; background: transparent; }
+.ct-analysis-dialog .pd-input-panel { padding: 0; border: 0; }
+.ct-analysis-dialog .pd-input-panel > summary { display: none; }
+.ct-analysis-dialog .pd-upload p { color: #455e51; }
+.ct-analysis-dialog .pd-upload .pd-upload-error { color: #9a2424; }
+.ct-analysis-dialog .pd-file-label { background: #f5f8f6; border-color: #9cac9f; }
+.ct-analysis-dialog .pd-upload button { background: #f3f7f4; border-color: #c5d4c9; color: #23362b; }
+.ct-analysis-dialog .pd-upload button:hover:not(:disabled),
+.ct-analysis-dialog .pd-upload .pd-input-tabs button[aria-pressed=true] { background: #dcebe1; color: #184530; }
+.ct-analysis-dialog .pd-upload button.pd-primary { margin-top: 12px; background: #1b6048; border-color: #1b6048; color: white; }
+.ct-analysis-dialog .pd-job-status { background: #f3f7f4; border-color: #c5d4c9; color: #23362b; }
+.ct-analysis-dialog .pd-input-grid { display: none; }
+.ct-simple .ct-track-target rect { pointer-events: all; cursor: pointer; }
+.ct-simple .ct-track-target:is(:hover, :focus-visible) rect { stroke: #39d8ff; stroke-width: 4; }
+.ct-simple .ct-person-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 12px 16px; }
+.ct-simple .ct-person-selection button { margin-inline-start: auto; }
+.ct-simple .ct-quick-search { grid-template-columns: minmax(0, 1fr) auto; }
+@media (max-width: 600px) {
+  .ct-simple .ct-quick-search { grid-template-columns: 1fr; }
+}
+.ct-simple .ct-main-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ct-simple .ct-main-actions button { min-height: 44px; font-weight: 600; }
+.ct-simple .ct-quick-actions { gap: 12px; }

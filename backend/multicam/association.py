@@ -3,16 +3,14 @@ import numpy as np
 
 from .appearance import normalize
 from .config import PipelineConfig
+from .face import unit_face_embedding
 
 
 def face_vector(track: dict, config: PipelineConfig):
     face = track.get("face", {})
     if not config.face_enabled or face.get("status") != "available" or face.get("accepted_samples", 0) < config.face_min_samples:
         return None
-    value = np.asarray(face.get("embedding", []), dtype=np.float32)
-    if value.shape != (512,) or not np.isfinite(value).all() or np.linalg.norm(value) < 1e-8:
-        return None
-    return normalize(value)
+    return unit_face_embedding(face.get("embedding", []))
 
 
 def associate_tracks(tracks: list[dict], config: PipelineConfig) -> list[dict]:
@@ -22,6 +20,7 @@ def associate_tracks(tracks: list[dict], config: PipelineConfig) -> list[dict]:
         track["global_person_id"] = None
         track["association_status"] = "insufficient_evidence"
         track["association_method"] = None
+        track["best_similarity"] = None
         if track["sample_count"] < config.min_track_samples or not track.get("appearance"):
             continue
         vector = normalize(np.array(track["appearance"]))
@@ -32,9 +31,18 @@ def associate_tracks(tracks: list[dict], config: PipelineConfig) -> list[dict]:
             if any(old["camera_id"] == track["camera_id"] and
                    old["ended_seconds"] >= track["started_seconds"] for old in history):
                 continue
-            face_history = [old for old in history if old["camera_id"] != track["camera_id"] and
-                            track["started_seconds"] - old["ended_seconds"] <= config.max_transition_seconds and
-                            face_vector(old, config) is not None] if current_face is not None else []
+            block_fallback = False
+            if current_face is not None:
+                for old in history:
+                    if track["started_seconds"] - old["ended_seconds"] > config.max_transition_seconds:
+                        continue
+                    previous_face = face_vector(old, config)
+                    if previous_face is not None and (
+                        old["camera_id"] != track["camera_id"]
+                        or float(current_face @ previous_face) < config.face_match_threshold
+                    ):
+                        block_fallback = True
+                        break
             for old in history:
                 if old["camera_id"] == track["camera_id"]:
                     continue
@@ -46,14 +54,29 @@ def associate_tracks(tracks: list[dict], config: PipelineConfig) -> list[dict]:
                     if gap > config.max_transition_seconds:
                         continue
                     score = float(current_face @ previous_face)
-                    if score >= config.face_match_threshold:
-                        candidates.append((score, person_id, old, "face", clothing_score))
+                    candidates.append((score, person_id, old, "face", clothing_score))
                     # A disagreement between adequate face templates must not be
                     # overridden by the same-colour clothes on this pair.
-                elif not face_history and 0 <= gap <= config.max_transition_seconds and clothing_score >= config.match_threshold:
-                    candidates.append((clothing_score, person_id, old, "clothing", clothing_score))
-        if any(item[3] == "face" for item in candidates):
+                elif not block_fallback and gap <= config.max_transition_seconds:
+                    if config.body_reid:
+                        current_body = track.get("_body_embeddings")
+                        previous_body = old.get("_body_embeddings")
+                        if current_body is not None and previous_body is not None:
+                            score = float((current_body @ previous_body.T).max())
+                            if np.isfinite(score):
+                                candidates.append((score, person_id, old, "body_reid", clothing_score))
+                    elif gap >= 0:
+                        candidates.append((clothing_score, person_id, old, "clothing", clothing_score))
+        # Keep below-threshold competitors for the ambiguity margin, but only
+        # prioritize face evidence when a face candidate meets its match threshold.
+        if any(item[3] == "face" and item[0] >= config.face_match_threshold for item in candidates):
             candidates = [item for item in candidates if item[3] == "face"]
+            threshold = config.face_match_threshold
+        else:
+            candidates = [item for item in candidates if item[3] != "face"]
+            threshold = config.body_match_threshold if config.body_reid else config.match_threshold
+        if not any(item[0] >= threshold for item in candidates):
+            candidates = []
         # Compare different identity candidates, not multiple tracklets of one person.
         best_per_person = {}
         for item in candidates:

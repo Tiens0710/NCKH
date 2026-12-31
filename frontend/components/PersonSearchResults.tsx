@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DemoCamera, DemoTrack, PublicDemoResult } from "@/lib/public-demo";
 import { filterPeopleByIntent, validateIntent, type PersonIntent } from "@/lib/person-intent";
-import { visibleDetections } from "@/lib/person-overlay";
+import { overlayFrame, visibleFaceBoxes } from "@/lib/person-overlay";
 import { searchPeople } from "@/lib/person-search";
 import { PersonJourney, type JourneyFocus } from "./PersonJourney";
 
@@ -77,7 +77,8 @@ export function FocusVideo({ camera, matches, focus, playbackRate = 1, autoPlay 
       const ctx = surface.getContext("2d");
       if (ctx) {
         ctx.clearRect(0, 0, width, height);
-        const detections = visibleDetections(camera, player.currentTime, null)
+        const frame = overlayFrame(camera, player.currentTime);
+        const detections = (frame?.detections ?? [])
           .filter(detection => allowedIds === null || detection.local_track_id !== null && allowedIds.has(detection.local_track_id));
         ctx.lineWidth = 2; ctx.font = "16px sans-serif";
         for (const detection of detections) {
@@ -90,6 +91,10 @@ export function FocusVideo({ camera, matches, focus, playbackRate = 1, autoPlay 
             ctx.fillStyle = "#ffffff"; ctx.fillText(text, left + 4, top + 17);
           }
         }
+        for (const [x1, y1, x2, y2] of visibleFaceBoxes(frame)) {
+          ctx.strokeStyle = "#ffc857";
+          ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        }
       }
       handle = requestAnimationFrame(paint);
     };
@@ -97,6 +102,7 @@ export function FocusVideo({ camera, matches, focus, playbackRate = 1, autoPlay 
     return () => cancelAnimationFrame(handle);
   }, [camera, allowedIds]);
   return <article><h4>{camera.name}</h4>
+    {camera.raw_media_path && camera.frames.some(frame => visibleFaceBoxes(frame).length) ? <p>Khung vàng · Vùng mặt ứng viên</p> : null}
     {camera.raw_media_path ? <div ref={wrapper} className="pd-focus-player" style={{ "--video-aspect": (camera.width || 16) / (camera.height || 9) } as React.CSSProperties}>
       <div className="pd-focus-picture"><video ref={video} src={camera.raw_media_path} playsInline preload="metadata"
         onLoadedMetadata={() => setReady(true)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}

@@ -9,3 +9,17 @@ test('AI overlays expire independently of successful polling and wrong camera/ge
  const invalid=snapshot();invalid.frame.detections[0].xyxy[2]=999;assert.throws(()=>realtimeSnapshot(invalid,endpoint));
  const stale=realtimeSnapshot({...snapshot(),status:'stale'},endpoint);assert.equal(stale.frame,null);assert.equal(frameFresh(stale,0),false);
 });
+
+test('malformed realtime payloads are rejected with validation errors and valid waiting frames remain supported', () => {
+  const bad = [
+    { ...snapshot(), model_status: null },
+    { ...snapshot(), source_status: 7 },
+    { ...snapshot(), age_ms: -1, status: 'stale' },
+    { ...snapshot(), frame: { ...snapshot().frame, jpeg: '/9j/===' } },
+    { ...snapshot(), frame: { ...snapshot().frame, detections: [null] } },
+  ];
+  for (const value of bad) assert.throws(() => realtimeSnapshot(value, endpoint), /không hợp lệ/);
+  const waiting = realtimeSnapshot({ ...snapshot(), status: 'waiting', model: null, frame: null }, endpoint);
+  assert.equal(waiting.frame, null);
+  assert.equal(frameFresh(waiting, 0), false);
+});

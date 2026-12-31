@@ -1,35 +1,17 @@
-# Outlier Re-ID frontend
+# Campus Trace Web
 
-Next.js dashboard for the Outlier Re-ID FastAPI backend.
-
-## Run locally
-
-Start the backend from `D:\NCKH`:
+Từ thư mục này, chạy:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m uvicorn backend.app.main:app --reload
-```
-
-In a second terminal, start the frontend:
-
-```powershell
-Set-Location D:\NCKH\frontend
-Copy-Item .env.local.example .env.local
-npm install
+npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:3000`.
+Mở [Giám sát cục bộ](http://localhost:3000/workspace). Hai màn hình chính là **Giám sát** và **Tìm người**. Dùng **Tải video lên** để gửi clip, hoặc mở **Khu thử nghiệm** để xem lại dữ liệu mẫu.
 
-`NEXT_PUBLIC_API_URL` contains only the public FastAPI address. Never place the
-Supabase service-role or secret key in a `NEXT_PUBLIC_*` variable.
+Để xử lý clip, cấu hình Supabase và khóa worker ở phía server, rồi khởi động worker Kaggle theo [hướng dẫn worker](../notebooks/PUBLIC_DEMO.md). Các biến FastAPI trong `.env.local.example` phục vụ các API cũ qua proxy. `NEXT_PUBLIC_API_URL` chỉ chứa URL công khai.
 
-## Available screens
-
-- `/` — system overview and processing pipeline.
-- `/cameras` — camera list and create form.
-- `/videos` — video upload and processing statuses.
-- `/search` — reference image and search conditions.
-- `/results/[id]` — ranked Re-ID matches and trajectory.
-
+```powershell
+node --test tests/*.test.cjs
+npm exec -- tsc --noEmit
+```

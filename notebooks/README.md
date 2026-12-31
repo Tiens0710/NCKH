@@ -1,9 +1,64 @@
-# Chạy RetinaNet trên Kaggle khi cần
+# Notebook và thí nghiệm Campus Trace
+
+| Thư mục | Nội dung |
+|---|---|
+| [people/](people/) | PRW + P-DESTRE, RF-DETR People |
+| [face/](face/) | ArcFace/AdaFace, CASIA/FaceScrub |
+| [clothing/](clothing/) | CFPD, SCHP, CNN, phân đoạn và màu |
+| [continual_learning/](continual_learning/) | Joint training, SVR/SVD và LV-MHP |
+| [benchmarks/](benchmarks/) | Video campus, pose, tốc độ và so sánh |
+| [workers/](workers/) | Notebook phục vụ web và worker |
+
+Notebook huấn luyện màu tổng hợp hiện tại: [cfpd_full_clothing_finetune.ipynb](clothing/cfpd_full_clothing_finetune.ipynb).
+
+## Luồng nối tiếp People → Face → Color
+
+- **People** lấy checkpoint PRW + P-DESTRE từ [luồng People](people/).
+- **Face** khởi tạo từ checkpoint People và lưu `checkpoint_best.pth`, `validation-history.json` và `summary.json`. [Notebook Face](continual_learning/rfdetr_svr_face.ipynb)
+- **Color** khởi tạo từ checkpoint Face, chọn checkpoint theo validation và ghi phép đo cuối trên test của các domain vào `summary.json` dưới trường `held_out_test`. [Notebook Color](continual_learning/rfdetr_svr_color.ipynb)
+
+Để so điểm của một tác vụ sau các mốc train, đánh giá lại các checkpoint trên cùng split và cùng quy tắc chấm. Các báo cáo validation của từng vòng có thể dùng tập con khác nhau.
+
+Notebook phục vụ web sử dụng cấu hình riêng với People MOT17 v7. Xem [hướng dẫn worker](PUBLIC_DEMO.md) và [script sinh notebook](workers/build_public_demo_worker.py).
+
+## Hướng dẫn các luồng hiện có
+
+## RF-DETR Medium · Người, mặt và trang phục
+
+Mở `rfdetr_joint_replay.ipynb` trên Kaggle và gắn hai input gồm bộ ảnh COCO đã
+gắn nhãn và checkpoint RF-DETR Medium một lớp `person` từ lượt trước. Notebook
+mặc định kiểm tra input trên CPU. Xem `input-check.json` để xác nhận dữ liệu và
+checkpoint đã được gắn. Khi kiểm tra đạt, đặt `RUN_TRAIN=True`, chọn GPU và bật
+Internet. Có thể điền `DATASET` và `PERSON_WEIGHTS` nếu cần chọn đường dẫn cụ thể.
+Có thể chạy riêng bước kiểm tra bằng `python notebooks/continual_learning/rfdetr_joint_replay.py <dataset> --audit-only`.
+
+Mỗi split `train/valid/test` chứa ảnh và `_annotations.coco.json`. Dùng cùng bộ
+ID lớp `1=person`, `2=face`, `3=upper_clothing`, `4=lower_clothing`.
+Mỗi ảnh có `domain` bằng `old` hoặc `new`, `group_id` đại diện cho clip hoặc phiên ghi hình,
+và `labels_reviewed: true` sau khi kiểm tra đủ bốn loại box. Có thể thêm trường
+`color` vào annotation áo/quần bằng tên màu trong `backend/ai/clothing_colors.py`.
+Audit phát hiện clip hoặc ảnh trùng qua các split. PRW + P-DESTRE hiện có nhãn
+người và cần bổ sung nhãn trước khi dùng làm input bốn lớp.
+
+Nhánh A train chung từ trọng số COCO. Nhánh B khởi tạo từ checkpoint người rồi
+train với ảnh mới và 25% ảnh cũ lấy mẫu cố định. Notebook so AP theo lớp và
+domain, chọn theo trung bình AP@0.50:0.95 trên validation rồi đánh giá checkpoint đã chọn
+trên test. Khi có nhãn màu, báo cáo thêm macro-F1 trên các box trang phục ghép được
+ở IoU 0.50 và confidence 0.50, kèm số box có nhãn và số box ghép được.
+
+Worker nhiều camera hỗ trợ checkpoint bốn lớp ở trường `checkpoint` trong manifest.
+Để bật ArcFace cục bộ, cài thêm `onnxruntime`, đặt `face_enabled: true`,
+`face_recognizer: "arcface"` và `face_checkpoint` trỏ đến ONNX RGB 112×112
+chuẩn hóa bằng `(pixel - 127.5) / 127.5`. Trường `face_gallery` tùy chọn trỏ đến
+JSON ánh xạ ID thử nghiệm sang vector ArcFace 512 chiều từ cùng model.
+Chỉ dùng dữ liệu người đã đồng ý tham gia. Kết quả cục bộ ghi `face_id` trên track,
+với `Unknown` khi thiếu mẫu, điểm thấp, hoặc có ứng viên cạnh tranh. Cần hiệu chỉnh
+ngưỡng so khớp trước khi đọc kết quả ghép Face ID.
 
 ## RF-DETR Medium · PRW + P-DESTRE
 
 Notebook độc lập: `rfdetr_prw_pdestre_finetune_v2.ipynb`, tạo bằng
-`python notebooks/build_prw_pdestre_finetune.py`.
+`python notebooks/people/build_prw_pdestre_finetune.py`.
 Converter: `prw_pdestre_prepare.py`; train tùy chọn: `prw_pdestre_train.py`.
 
 Gắn PRW gốc (frames, annotation MAT, frame_train.mat, frame_test.mat) và

@@ -10,6 +10,8 @@ export type JourneyFocus = { cameraId: string; trackId: number; seconds: number;
 export function PersonJourney({ result, onFocus }: { result: PublicDemoResult; onFocus: (focus: JourneyFocus) => void }) {
   const [key, setKey] = useState("");
   const observations = useMemo(() => journeyObservations(result, key), [result, key]);
+  const selectedTrack = result.tracks.find(track => track.track_key === key);
+  const faceLinks = result.links.filter(link => link.method === "face" && (link.from_track === key || link.to_track === key));
   const points = useMemo(() => {
     const cameras = new Map(observations.map(item => [item.camera.camera_id, item.camera]));
     return [...cameras.values()].filter(camera => camera.location).map(camera => ({ id: camera.camera_id, name: camera.name,
@@ -28,6 +30,11 @@ export function PersonJourney({ result, onFocus }: { result: PublicDemoResult; o
       </select></label></div>
     {!key ? <p>Chọn track để xem vị trí camera, thời gian và video đối chiếu.</p> : <>
       <p>Track đang chọn và những track liên kết trực tiếp là ứng viên cùng người, chưa xác nhận danh tính.</p>
+      {selectedTrack?.face && selectedTrack.face.status !== "disabled" ? <p>
+        {selectedTrack.face.status === "available"
+          ? `AdaFace: ${selectedTrack.face.accepted_samples} mẫu hợp lệ · ${faceLinks.length} liên kết bằng khuôn mặt`
+          : `Khuôn mặt: chưa đủ dữ liệu đối chiếu (${selectedTrack.face.accepted_samples}/${selectedTrack.face.attempts} lần lấy mẫu hợp lệ)`}
+      </p> : null}
       <div className="pd-journey-grid"><div>
         {points.length ? <JourneyMap points={points} onSelect={id => { const item = observations.find(row => row.camera.camera_id === id); if (item) focus(item); }} /> :
           <div className="pd-map-empty"><strong>Sơ đồ camera</strong><p>Chưa có tọa độ; sơ đồ này không thể hiện khoảng cách hay đường đi thực tế.</p>
@@ -45,7 +52,8 @@ export function PersonJourney({ result, onFocus }: { result: PublicDemoResult; o
           <button onClick={() => focus(item)}><strong>{item.camera.name} · L{item.track.local_track_id}</strong>
             <span>{item.first.toFixed(1)}–{item.last.toFixed(1)} giây trong video</span>
             {item.camera.timeline_known ? <span>Mốc chung: {(item.camera.timeline_start_seconds + item.first).toFixed(1)} giây</span> : null}
-            <span>{item.track.track_key === key ? "Track đang chọn" : "Liên kết ứng viên"} · Mở video</span></button>
+            <span>{item.track.track_key === key ? "Track đang chọn" : faceLinks.some(link => link.from_track === item.track.track_key || link.to_track === item.track.track_key)
+              ? "Ứng viên khớp khuôn mặt" : "Liên kết ứng viên"} · Mở video</span></button>
         </li>)}</ol>
         {!observations.length ? <p>Không tìm thấy frame tương ứng với track này.</p> : null}
       </div></div>

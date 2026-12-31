@@ -36,7 +36,12 @@ async function checked(response: Response) {
 }
 export async function read<T>(path: string): Promise<T | null> {
   const response = await storage(`/object/authenticated/${BUCKET}/${path}`);
-  if (response.status === 400 || response.status === 404) return null;
+  if (response.status === 404) return null;
+  if (response.status === 400) {
+    // Storage can wrap a missing-object response in HTTP 400.
+    const error = await response.json().catch(() => null);
+    if (String(error?.statusCode) === "404" || error?.error === "not_found") return null;
+  }
   return checked(response);
 }
 export async function write(path: string, value: unknown, overwrite = true) {
@@ -87,11 +92,11 @@ export async function heartbeat() {
 }
 export async function createJob(request: Request, body: { files?: { name: string; size: number; type: string;
   camera_name?: string; timeline_start_seconds?: number; location?: { lat: number; lng: number }; source_kind?: string }[]; consent?: boolean }) {
-  if (!body.consent || !Array.isArray(body.files) || body.files.length < 2 || body.files.length > 3)
+  if (body?.consent !== true || !Array.isArray(body.files) || body.files.length < 2 || body.files.length > 3)
     throw new QueueError("Chọn 2–3 video và đồng ý xử lý dữ liệu.");
   if (!await heartbeat()) throw new QueueError("Kaggle đang ngoại tuyến. Bạn vẫn có thể xem demo có sẵn; hãy thử tải lên khi worker hoạt động.", 503);
   const inputs: Input[] = body.files.map((file, index) => {
-    if (typeof file.name !== "string" || !/\.(mp4|mov|avi|mkv|webm)$/i.test(file.name) ||
+    if (!file || typeof file.name !== "string" || !/\.(mp4|mov|avi|mkv|webm)$/i.test(file.name) ||
         !Number.isSafeInteger(file.size) || file.size < 1 || file.size > LIMIT_BYTES)
       throw new QueueError("Mỗi video phải có định dạng hỗ trợ và không quá 48 MB.");
     const extension = file.name.split(".").pop()!.toLowerCase();
@@ -161,14 +166,28 @@ export async function createSampleJob(request: Request, sampleId: unknown) {
   })), sample.id);
 }
 export async function submit(job: Job) {
+  const current = await read<Job>(`jobs/${job.id}/state.json`);
+  if (!current) throw new QueueError("Không tìm thấy yêu cầu.", 404);
+  job = current;
+  if (job.status === "queued") {
+    if (Date.now() - job.created_at <= 86400000)
+      await write(`pending/${job.id}.json`, { id: job.id }, false);
+    return { status: job.status };
+  }
   if (job.status !== "uploading") return { status: job.status };
   if (Date.now() - job.created_at > 3600000) throw new QueueError("Phiên tải lên đã hết hạn.", 410);
   const objects = await list(`jobs/${job.id}/inputs`);
   if (!job.inputs.every(input => objects.some(object => object.name === input.path.split("/").pop() &&
       object.metadata?.size === input.size))) throw new QueueError("Video chưa được tải lên đầy đủ.");
+  const latest = await read<Job>(`jobs/${job.id}/state.json`);
+  if (!latest) throw new QueueError("Không tìm thấy yêu cầu.", 404);
+  if (latest.status !== "uploading") {
+    if (latest.status === "queued") await write(`pending/${job.id}.json`, { id: job.id }, false);
+    return { status: latest.status };
+  }
   job.status = "queued"; job.stage = "Đang chờ Kaggle"; job.updated_at = Date.now();
   await write(`jobs/${job.id}/state.json`, job);
-  await write(`pending/${job.id}.json`, { id: job.id });
+  await write(`pending/${job.id}.json`, { id: job.id }, false);
   return { status: job.status };
 }
 export async function resumeUploadTargets(job: Job) {
@@ -191,26 +210,38 @@ export async function deleteJob(job: Job) {
 export async function view(job: Job) {
   const online = await heartbeat();
   const stalled = job.status === "processing" && Date.now() - job.updated_at > 120000;
+  const abandoned = job.status === "processing" && Date.now() - job.updated_at > 720000;
   const expired = job.status === "uploading" && Date.now() - job.created_at > 3600000 || job.status === "queued" && Date.now() - job.created_at > 86400000;
   let result = null;
   if (job.status === "completed") {
     result = await read<Record<string, unknown>>(`jobs/${job.id}/outputs/result.json`);
-    if (result && Array.isArray(result.cameras)) result.cameras = await Promise.all(result.cameras.map(async camera => ({
-      ...camera, media_path: await signed(`jobs/${job.id}/outputs/${camera.camera_id}.mp4`),
-      // Authoritative metadata comes from the submitted job, never a guessed campus position.
-      ...cameraMetadata(job, camera.camera_id),
-      raw_media_path: camera.raw_media_path === `${camera.camera_id}-raw.mp4`
-        ? await signed(`jobs/${job.id}/outputs/${camera.camera_id}-raw.mp4`) : undefined,
-    })));
+    if (result) {
+      const sample = DEMO_SAMPLES.find(item => item.id === job.sample_id);
+      if (sample) result.source = { name: sample.source_name, url: sample.source_url, license: sample.license,
+        license_url: sample.license_url, attribution: sample.attribution,
+        changes: `${sample.changes ?? ""} Output adds estimated bounding boxes, temporary track IDs and clothing-color labels; no biometric identity verification.` };
+    }
+    if (result && Array.isArray(result.cameras)) result.cameras = await Promise.all(result.cameras.map(async camera => {
+      const raw = camera.raw_media_path === `${camera.camera_id}-raw.mp4`
+        ? await signed(`jobs/${job.id}/outputs/${camera.camera_id}-raw.mp4`) : undefined;
+      const media = raw && (job.asset_status === "rendering" || job.asset_status === "failed")
+        ? raw : await signed(`jobs/${job.id}/outputs/${camera.camera_id}.mp4`);
+      return {
+        ...camera, media_path: media,
+        // Authoritative metadata comes from the submitted job, never a guessed campus position.
+        ...cameraMetadata(job, camera.camera_id),
+        raw_media_path: raw,
+      };
+    }));
   }
   const assetStatus = job.asset_status === "rendering" && Date.now() - job.updated_at > 600000
     ? "failed" : job.asset_status;
   return { id: job.id, sample_id: job.sample_id, created_at: job.created_at, updated_at: job.updated_at,
-    status: stalled || expired ? "failed" : job.status,
-    stage: stalled ? "Worker mất kết nối" : expired ? "Phiên chờ đã hết hạn" :
+    status: abandoned || expired ? "failed" : job.status,
+    stage: abandoned ? "Lượt xử lý đã gián đoạn" : stalled ? "Đang chờ worker cập nhật" : expired ? "Phiên chờ đã hết hạn" :
       assetStatus === "failed" && job.asset_status === "rendering" ? "Kết quả đã sẵn sàng; video tải về chưa dựng được" : job.stage,
     asset_status: assetStatus,
-    progress: job.progress, message: stalled ? "Kaggle đã ngừng phản hồi; yêu cầu này không còn tiến triển." : expired ? "Phiên tải quá 1 giờ hoặc chờ xử lý quá 24 giờ. Hãy xóa phiên này và gửi video trong phiên mới." : job.message,
+    progress: job.progress, message: abandoned ? "Worker chưa gửi tiến độ trong 12 phút. Hãy bật worker rồi bấm Chạy AI để gửi lượt mới." : stalled ? "Chưa có tiến độ mới trong 2 phút. Trang vẫn đang theo dõi lượt chạy." : expired ? "Phiên tải quá 1 giờ hoặc chờ xử lý quá 24 giờ. Hãy xóa phiên này và gửi video trong phiên mới." : job.message,
     worker_online: online, result };
 }
 export async function workerAction(body: Record<string, unknown>) {
@@ -223,15 +254,36 @@ export async function workerAction(body: Record<string, unknown>) {
       if (!job || job.status !== "queued" || Date.now() - job.created_at > 86400000) {
         await remove([`pending/${id}.json`]); continue;
       }
-      const claim = randomUUID();
-      if (!await write(`claims/${id}.json`, { claim }, false)) continue;
-      job.claim = claim; job.status = "processing"; job.stage = "Kaggle đã nhận video"; job.updated_at = Date.now();
-      await write(`jobs/${id}/state.json`, job);
-      await remove([`pending/${id}.json`]);
+      // Prepare every URL before committing the claim. Failed signing must leave the job queued.
       const inputs = await Promise.all(job.inputs.map(async input => ({ ...input, url: await signed(input.source_path ?? `jobs/${id}/${input.path}`) })));
-      const outputs = await Promise.all([...inputs.flatMap(input => [`${input.camera_id}.mp4`, `${input.camera_id}-raw.mp4`]), "overview.jpg"].map(async name => ({
+      const outputs = await Promise.all([...inputs.flatMap(input => [`${input.camera_id}.mp4`, `${input.camera_id}-raw.mp4`]), "overview.jpg", "result.json"].map(async name => ({
         name, url: await signed(`jobs/${id}/outputs/${name}`, true),
       })));
+      const claim = randomUUID();
+      const claimPath = `claims/${id}.json`;
+      try {
+        if (!await write(claimPath, { claim }, false)) continue;
+      } catch (error) {
+        const reserved = await read<{ claim: string }>(claimPath);
+        if (reserved?.claim !== claim) throw error;
+      }
+      try {
+        const current = await read<Job>(`jobs/${id}/state.json`);
+        if (!current || current.status !== "queued" || Date.now() - current.created_at > 86400000) {
+          await remove([`claims/${id}.json`, `pending/${id}.json`]);
+          continue;
+        }
+        await write(`jobs/${id}/state.json`, { ...current, claim, status: "processing", stage: "Kaggle đã nhận video", updated_at: Date.now() });
+      } catch (error) {
+        const current = await read<Job>(`jobs/${id}/state.json`);
+        if (current?.status !== "processing" || current.claim !== claim) {
+          await remove([`claims/${id}.json`]);
+          throw error;
+        }
+        // The write committed even though its response was lost.
+      }
+      // A leftover pending marker is harmless; the next poll removes it.
+      await remove([`pending/${id}.json`]).catch(() => {});
       const sample = DEMO_SAMPLES.find(item => item.id === job.sample_id);
       return { job: { id, claim, inputs, outputs, simulation: sample?.simulation ?? false,
         provenance: sample ? `${sample.source_name}: ${sample.title}; ${sample.duration_seconds}s raw clips` : "User-provided camera recordings; capture metadata supplied by operator",
@@ -262,19 +314,20 @@ export async function workerAction(body: Record<string, unknown>) {
   }
   if (!job || job.status !== "processing" || !claimMatches) throw new QueueError("Invalid claim", 409);
   if (body.action === "complete") {
-    const result = body.result as Record<string, unknown>;
+    const result = body.result_uploaded === true
+      ? await read<Record<string, unknown>>(`jobs/${id}/outputs/result.json`)
+      : body.result as Record<string, unknown>;
     if (!result || !Array.isArray(result.cameras) || result.cameras.length !== job.inputs.length ||
-        result.cameras.some((camera: { camera_id: string }) => !job.inputs.some(input => input.camera_id === camera.camera_id)))
+        new Set(result.cameras.map(camera => camera?.camera_id)).size !== job.inputs.length ||
+        result.cameras.some(camera => !job.inputs.some(input => input.camera_id === camera?.camera_id)))
       throw new QueueError("Invalid result");
-    const sample = DEMO_SAMPLES.find(item => item.id === job.sample_id);
-    if (sample) result.source = { name: sample.source_name, url: sample.source_url, license: sample.license,
-      license_url: sample.license_url, attribution: sample.attribution,
-      changes: `${sample.changes ?? ""} Output adds estimated bounding boxes, temporary track IDs and clothing-color labels; no biometric identity verification.` };
-    result.cameras = result.cameras.map((camera: { camera_id: string }) => ({ ...camera, ...cameraMetadata(job, camera.camera_id) }));
     const objects = await list(`jobs/${id}/outputs`);
     if (!job.inputs.every(input => objects.some(object => object.name === `${input.camera_id}-raw.mp4` && (object.metadata?.size ?? 0) > 0)))
       throw new QueueError("Missing raw result videos");
-    await write(`jobs/${id}/outputs/result.json`, result);
+    if (body.result_uploaded !== true) {
+      result.cameras = result.cameras.map((camera: { camera_id: string }) => ({ ...camera, ...cameraMetadata(job, camera.camera_id) }));
+      await write(`jobs/${id}/outputs/result.json`, result);
+    }
     job.status = "completed"; job.progress = 1; job.asset_status = "rendering";
     job.stage = "Kết quả đã sẵn sàng · đang dựng video có khung bao";
   } else if (body.action === "fail") {
@@ -298,7 +351,10 @@ function cameraMetadata(job: Job, cameraId: string) {
 export async function jsonBody(request: Request) {
   const text = await request.text();
   if (text.length > 2500000) throw new QueueError("Request too large", 413);
-  try { return JSON.parse(text); } catch { throw new QueueError("Invalid JSON"); }
+  let body;
+  try { body = JSON.parse(text); } catch { throw new QueueError("Invalid JSON"); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new QueueError("Invalid JSON");
+  return body;
 }
 export function failure(error: unknown) {
   return Response.json({ error: error instanceof QueueError ? error.message : "Máy chủ gặp lỗi. Vui lòng thử lại." },

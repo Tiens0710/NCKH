@@ -6,7 +6,7 @@ from pathlib import Path
 
 import cv2
 
-from .retinanet import DetectionOptions, detect_video, load_detector
+from .detection.retinanet import DetectionOptions, detect_video, load_detector
 
 
 def main():

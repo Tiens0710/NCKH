@@ -19,19 +19,63 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def checkpoint_identity(path):
+    if path is None:
+        return None
+    stat = Path(path).stat()
+    return (str(Path(path).resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+
+
 class ModelCache:
     """One model bundle per process. Trackers are constructed by the pipeline."""
 
     def __init__(self) -> None:
         self.key = None
         self.models = None
+        self.clothing_key = None
+        self.clothing_analyzer = None
+
+    def load_clothing(self, config, update):
+        if config.clothing_method == "lab":
+            self.clothing_key = None
+            self.clothing_analyzer = None
+            return None
+        if config.clothing_method == "opencv_grabcut_hsv":
+            from backend.ai.clothing.opencv_color import GrabCutColorAnalyzer
+            if self.clothing_key != ("opencv_grabcut_hsv",):
+                self.clothing_analyzer = GrabCutColorAnalyzer()
+                self.clothing_key = ("opencv_grabcut_hsv",)
+            return self.clothing_analyzer
+        if config.clothing_method == "opencv_knn":
+            from backend.ai.clothing.opencv_color import OpenCVColorAnalyzer
+            key = ("opencv_knn", checkpoint_identity(config.clothing_opencv_upper),
+                   checkpoint_identity(config.clothing_opencv_lower))
+            if self.clothing_key != key or self.clothing_analyzer is None:
+                update({"stage": "loading_clothing", "message": "Loading OpenCV color checkpoints"})
+                self.clothing_analyzer = OpenCVColorAnalyzer(config.clothing_opencv_upper, config.clothing_opencv_lower)
+                self.clothing_key = key
+            return self.clothing_analyzer
+        key = (config.device, checkpoint_identity(config.clothing_schp_checkpoint),
+               checkpoint_identity(config.clothing_cnn_checkpoint), config.clothing_schp_source)
+        if self.clothing_key != key or self.clothing_analyzer is None:
+            from backend.ai.clothing.schp_cnn import SCHPColorAnalyzer
+            update({"stage": "loading_clothing", "message": "Loading SCHP and color CNN"})
+            self.clothing_analyzer = None
+            self.clothing_key = None
+            self.clothing_analyzer = SCHPColorAnalyzer(config.clothing_schp_checkpoint, config.clothing_cnn_checkpoint, config.device, config.clothing_schp_source)
+            self.clothing_key = key
+        return self.clothing_analyzer
 
     def load(self, config: PipelineConfig, update):
-        detector_settings = (config.device, config.checkpoint, config.inference_resolution)
+        precision = "fp16" if config.device == "cuda" and os.environ.get("MULTICAM_FAST_INFERENCE") == "1" else "fp32"
+        detector_settings = (config.device, config.checkpoint, config.inference_resolution,
+                             config.person_from_coco, config.person_checkpoint, precision)
         face_settings = tuple(
             (name, value) for name, value in config.model_dump().items() if name.startswith("face_")
         )
-        key = (detector_settings, face_settings)
+        key = (detector_settings, face_settings, checkpoint_identity(config.checkpoint),
+               checkpoint_identity(config.person_checkpoint), checkpoint_identity(config.face_checkpoint),
+               checkpoint_identity(config.face_gallery))
         if self.key == key and self.models is not None:
             return (*self.models, True)
 
@@ -40,11 +84,14 @@ class ModelCache:
         self.models = None
         self.key = None
         detector = RFDETRDetector(*detector_settings)
+        if config.face_require_rfdetr and "face" not in detector.model.class_names:
+            raise ValueError("The RF-DETR checkpoint must include the face class")
         face_analyzer = None
         if config.face_enabled:
-            update({"stage": "loading_faces", "message": "Loading RetinaFace + AdaFace"})
-            from .face_models import RetinaFaceAdaFace
-            face_analyzer = RetinaFaceAdaFace(config)
+            from .face_models import RetinaFaceAdaFace, RetinaFaceArcFace
+            update({"stage": "loading_faces", "message": f"Loading RetinaFace + {config.face_recognizer}"})
+            face_analyzer = (RetinaFaceArcFace(config, config.face_checkpoint)
+                             if config.face_recognizer == "arcface" else RetinaFaceAdaFace(config))
         self.models = (detector, face_analyzer)
         self.key = key
         return detector, face_analyzer, False
@@ -95,17 +142,26 @@ def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reser
         config = PipelineConfig.from_manifest(manifest)
         write_json(output / "manifest.json", config.model_dump(mode="json"))
         update({"stage": "loading_models", "message": "Loading RF-DETR weights; first launch may download model files."})
-        from .adapters import StrongSORTTracker
+        from functools import partial
+        from .adapters import ByteTrackTracker, StrongSORTTracker
         from .pipeline import process_experiment
 
         started = time.perf_counter()
-        detector, face_analyzer, reused = (models or ModelCache()).load(config, update)
+        model_cache = models or ModelCache()
+        detector, face_analyzer, reused = model_cache.load(config, update)
+        clothing_analyzer = model_cache.load_clothing(config, update)
         loading = time.perf_counter() - started
         update({"model_loading_seconds": round(loading, 3), "models_reused": reused,
                 "stage": "tracking", "message": None})
         started = time.perf_counter()
-        result = process_experiment(config, output, detector, StrongSORTTracker, update,
-                                    face_analyzer=face_analyzer, copy_input_media=copy_input_media)
+        tracker_factory = StrongSORTTracker
+        if config.tracker == "bytetrack":
+            tracker_factory = partial(ByteTrackTracker, high_threshold=config.detection_threshold,
+                                      low_threshold=config.track_low_threshold)
+        options = {"face_analyzer": face_analyzer, "copy_input_media": copy_input_media}
+        if clothing_analyzer is not None:
+            options["clothing_analyzer"] = clothing_analyzer
+        result = process_experiment(config, output, detector, tracker_factory, update, **options)
         update({"status": "completed", "stage": "completed", "progress": 1,
                 "pipeline_seconds": round(time.perf_counter() - started, 3),
                 "completed_at": now(), "track_count": len(result["tracks"]), "link_count": len(result["links"])})
@@ -124,8 +180,9 @@ def execute(run_id: str, manifest: Path | None = None, demo: bool = False, reser
 def serve() -> None:
     models = ModelCache()
     for line in sys.stdin:
-        manifest = Path(json.loads(line)["manifest"])
-        run_id = manifest.parent.name
+        request = json.loads(line)
+        manifest = Path(request["manifest"])
+        run_id = str(UUID(request.get("run_id", manifest.parent.name)))
         root = manifest.parent / "runs"
         # Remote uploads already normalize every clip to browser-ready H.264.
         # Copy those bytes instead of encoding the same video again frame by frame.

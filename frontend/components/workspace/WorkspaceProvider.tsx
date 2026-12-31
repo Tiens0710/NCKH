@@ -6,7 +6,8 @@ import { EMPTY_OPERATIONS, type OperationsSnapshot } from "@/lib/operations-type
 import type { PublicDemoResult } from "@/lib/public-demo";
 
 const ACCESS_KEY = "campus-trace-workspace-v1";
-const REPLAY_KEY = "campus-trace-replay-v3";
+const GUEST_KEY = "campus-trace-viewed-job";
+type ReplayScene = "muvi" | "comparison" | "mall" | "campus" | "two-cameras" | "school" | "school-color-lab" | "school-hsv" | "school-hsv-adjusted" | "school-opencv-ml";
 type Selection = { trackKey: string; cameraId: string; seconds: number; revision: number; trackId?: number } | null;
 type State = {
   access: WorkspaceAccess | null; data: WorkspaceSnapshot | null; jobId: string; job: JobView | null; notes: Review[];
@@ -16,7 +17,9 @@ type State = {
   setSelection: (value: Selection) => void; setError: (message: string) => void;
   create: (name: string) => Promise<void>; restore: (value: WorkspaceAccess) => Promise<void>;
   refresh: () => Promise<void>; mutate: (body: unknown) => Promise<void>; selectJob: (id: string) => void;
-  showReplay: (scene?: "comparison" | "mall" | "campus") => Promise<void>; refreshJob: () => Promise<void>; jobAction: (method: "POST" | "DELETE") => Promise<void>;
+  showReplay: (scene?: ReplayScene) => Promise<void>; refreshJob: () => Promise<void>; jobAction: (method: "POST" | "DELETE") => Promise<void>;
+  closeReplay: () => void;
+  openGuest: (job: WorkspaceAccess) => Promise<void>;
   attach: (job: WorkspaceAccess, name: string, cameraIds?: Record<string, string>) => Promise<void>;
 };
 const Context = createContext<State | null>(null);
@@ -36,8 +39,12 @@ export function downloadJson(value: unknown, filename: string) {
   const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-async function replayResult(scene: "comparison" | "mall" | "campus" = "comparison") {
+async function replayResult(scene: ReplayScene = "muvi") {
+  if (scene === "muvi") return jsonApi<PublicDemoResult>("/demo/muvi-replay.json");
   if (scene === "comparison") return jsonApi<PublicDemoResult>("/demo/comparison-replay.json");
+  if (scene === "school-color-lab" || scene === "school-hsv" || scene === "school-hsv-adjusted" || scene === "school-opencv-ml") return jsonApi<PublicDemoResult>(`/demo/${scene}-replay.json`);
+  if (scene === "school") return jsonApi<PublicDemoResult>("/demo/school-replay.json");
+  if (scene === "two-cameras") return jsonApi<PublicDemoResult>("/demo/two-camera-replay.json");
   const root = scene === "campus" ? "/demo/campus-replay/" : "/demo/worker-replay/";
   const result = await jsonApi<PublicDemoResult>(root + "result.json");
   result.cameras = result.cameras.map(camera => ({ ...camera, media_path: root + camera.media_path,
@@ -52,7 +59,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<WorkspaceSnapshot | null>(null);
   const [jobId, setJobId] = useState("");
   const [job, setJob] = useState<JobView | null>(null);
-  const [defaultReplay, setDefaultReplay] = useState<JobView | null>(null);
   const [notes, setNotes] = useState<Review[]>([]);
   const [replay, setReplay] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -67,15 +73,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const snapshot = await jsonApi<WorkspaceSnapshot>(`/api/workspaces/${access.id}`, { headers: headers() });
     setData(snapshot);
   }, [access, headers]);
-  useEffect(() => {
-    let cancelled = false;
-    void replayResult().then(result => {
-      if (!cancelled) setDefaultReplay({ id: "sample-replay", status: "completed", stage: "Video mẫu đã phân tích",
-        progress: 1, worker_online: false, created_at: 0, updated_at: 0, result });
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
-  const showDefaultReplay = !loading && !jobId && !job && !data?.cameras.length && !!defaultReplay;
   const operations = access && opsState.owner === access.id ? opsState.data : EMPTY_OPERATIONS;
   const refreshOperations = useCallback(async () => {
     if (!access) return;
@@ -104,9 +101,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         const saved = JSON.parse(localStorage.getItem(ACCESS_KEY) ?? "null");
         if (saved && typeof saved.id === "string" && typeof saved.token === "string") setAccess(saved);
         else setLoading(false);
-        const savedReplay = sessionStorage.getItem(REPLAY_KEY);
-        if (savedReplay) void replayResult(savedReplay === "campus" ? "campus" : savedReplay === "mall" ? "mall" : "comparison").then(result => {
-          if (cancelled) return;
+        const requestedReplay = new URLSearchParams(window.location.search).get("demo");
+        const explicitReplay = requestedReplay === "muvi" || requestedReplay === "school" || requestedReplay === "two-cameras" || requestedReplay === "school-color-lab" || requestedReplay === "school-hsv" || requestedReplay === "school-hsv-adjusted" || requestedReplay === "school-opencv-ml" ? requestedReplay : null;
+        const guest = !explicitReplay && sessionStorage.getItem(GUEST_KEY);
+        if (guest) {
+          const value = JSON.parse(guest) as WorkspaceAccess;
+          void jsonApi<JobView>(`/api/demo/jobs/${value.id}`, { headers: { Authorization: `Bearer ${value.token}` }, signal: controller.signal }).then(current => {
+            if (!cancelled && loadGeneration.current === 0 && current.result) { setJob(current); setReplay(true); }
+          }).catch(() => {});
+        }
+        if (explicitReplay) void replayResult(explicitReplay).then(result => {
+          if (cancelled || loadGeneration.current !== 0) return;
           setReplay(true); setJob({ id: "sample-replay", status: "completed", stage: "Kết quả mẫu lưu sẵn", progress: 1, worker_online: false, created_at: 0, updated_at: 0, result });
         }).catch(failure => { if (!cancelled) setError(failure.message); });
       } catch { setLoading(false); }
@@ -158,14 +163,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!/^[0-9a-f-]{36}$/.test(value.id) || !/^[A-Za-z0-9_-]{43}$/.test(value.token)) throw new Error("File quyền truy cập không hợp lệ.");
     const snapshot = await jsonApi<WorkspaceSnapshot>(`/api/workspaces/${value.id}`, { headers: { Authorization: `Bearer ${value.token}` } });
     localStorage.setItem(ACCESS_KEY, JSON.stringify(value)); setAccess(value); setData(snapshot);
-    sessionStorage.removeItem(REPLAY_KEY);
+    sessionStorage.removeItem(GUEST_KEY);
     setReplay(false); setJob(null); setJobId(""); setNotes([]); setSelection(null); setError("");
   }
   async function create(name: string) {
     const value = await jsonApi<WorkspaceAccess>("/api/workspaces", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
     // Persist access immediately: a failed follow-up read must never lose the new workspace.
     localStorage.setItem(ACCESS_KEY, JSON.stringify(value)); setAccess(value); setReplay(false); setJob(null); setJobId(""); setNotes([]); setSelection(null);
-    sessionStorage.removeItem(REPLAY_KEY);
+    sessionStorage.removeItem(GUEST_KEY);
   }
   async function mutate(body: unknown) {
     if (!access) throw new Error("Tạo hoặc mở không gian riêng trước khi lưu dữ liệu.");
@@ -175,7 +180,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   function selectJob(id: string) {
     if (id === jobId && !replay) return;
     loadGeneration.current++; setJob(null); setNotes([]); setSelection(null); setReplay(false); setJobId(id); setError("");
-    sessionStorage.removeItem(REPLAY_KEY);
+    sessionStorage.removeItem(GUEST_KEY);
     if (access) localStorage.setItem(`campus-trace-active-${access.id}`, id);
   }
   async function refreshJob() {
@@ -195,14 +200,39 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       loadGeneration.current++; setJob(null); setJobId(""); setNotes([]); setSelection(null); await refresh();
     } else await refreshJob();
   }
-  async function showReplay(scene: "comparison" | "mall" | "campus" = "comparison") {
+  async function openGuest(value: WorkspaceAccess) {
+    const generation = ++loadGeneration.current;
+    const current = await jsonApi<JobView>(`/api/demo/jobs/${value.id}`, { headers: { Authorization: `Bearer ${value.token}` } });
+    if (generation !== loadGeneration.current) return;
+    if (!current.result) throw new Error("Kết quả chưa sẵn sàng.");
+    sessionStorage.setItem(GUEST_KEY, JSON.stringify(value));
+    setReplay(true); setJobId(""); setNotes([]); setSelection(null); setJob(current);
+  }
+  function closeReplay() {
+    loadGeneration.current++;
+    setReplay(false); setJob(null); setSelection(null); setNotes([]);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("demo")) {
+      url.searchParams.delete("demo");
+      window.history.replaceState(null, "", url);
+    }
+    setJobId(data?.jobs[0]?.id ?? "");
+    const saved = sessionStorage.getItem(GUEST_KEY);
+    if (saved && !data?.jobs.length) {
+      try {
+        void openGuest(JSON.parse(saved) as WorkspaceAccess).catch(failure => setError(failure.message));
+      } catch {
+        sessionStorage.removeItem(GUEST_KEY);
+      }
+    }
+  }
+  async function showReplay(scene: ReplayScene = "muvi") {
     const generation = ++loadGeneration.current;
     const result = await replayResult(scene);
     if (generation !== loadGeneration.current) return;
     loadGeneration.current++; setReplay(true); setJobId(""); setNotes([]); setSelection(null);
-    sessionStorage.setItem(REPLAY_KEY, scene);
     setJob({ id: "sample-replay", status: "completed", stage: "Kết quả mẫu lưu sẵn", progress: 1, worker_online: online === true, created_at: 0, updated_at: 0, result });
   }
-  return <Context.Provider value={{ access, data, jobId, job: showDefaultReplay ? defaultReplay : job, notes, replay: replay || showDefaultReplay, loading, error, online, selection, searchOpen, setSearchOpen, operations, operationsLoading, refreshOperations, operate,
-    setSelection, setError, create, restore, refresh, mutate, selectJob, showReplay, refreshJob, jobAction, attach }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ access, data, jobId, job, notes, replay, loading, error, online, selection, searchOpen, setSearchOpen, operations, operationsLoading, refreshOperations, operate,
+    setSelection, setError, create, restore, refresh, mutate, selectJob, showReplay, refreshJob, jobAction, attach, openGuest, closeReplay }}>{children}</Context.Provider>;
 }

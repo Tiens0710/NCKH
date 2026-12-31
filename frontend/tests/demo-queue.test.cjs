@@ -43,7 +43,7 @@ function fixture(fetchOverride) {
       return require(name);
     },
     process: { env: { SUPABASE_URL: 'https://storage.test', SUPABASE_SECRET_KEY: 'test-admin', MULTICAM_WORKER_TOKEN: 'test-worker' } },
-    fetch: fetchOverride ?? fetchMock, Response, Request, AbortSignal, Buffer, console });
+    fetch: fetchOverride ? (url, init) => fetchOverride(url, init, fetchMock) : fetchMock, Response, Request, AbortSignal, Buffer, console });
   return { queue: output.exports, objects };
 }
 const guest = token => new Request('https://demo.test/api/demo/jobs', { headers: { authorization: `Bearer ${token}`, 'x-vercel-forwarded-for': '192.0.2.1' } });
@@ -79,6 +79,32 @@ test('recording metadata survives queue and view without guessed times or positi
   const view = await queue.view(await queue.jobAuth(guest(created.token), created.id));
   assert.equal(view.result.cameras[0].source_kind, 'rtsp_capture');
   assert.equal(view.result.cameras[1].timeline_known, false);
+});
+
+test('delayed job stays pollable and completes from a directly uploaded result', async () => {
+  const { queue, objects } = fixture();
+  await queue.workerAction({ action: 'heartbeat' });
+  const created = await queue.createJob(guest(''), { consent: true, files });
+  const reload = () => queue.jobAuth(guest(created.token), created.id);
+  const job = await reload();
+  job.inputs.forEach(input => objects.set(`jobs/${job.id}/${input.path}`, { metadata: { size: input.size } }));
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  assert.ok(claimed.outputs.some(output => output.name === 'result.json'));
+  const delayed = await reload();
+  delayed.updated_at -= 121000;
+  assert.equal((await queue.view(delayed)).status, 'processing');
+  assert.equal((await queue.view({ ...delayed, updated_at: Date.now() - 721000 })).status, 'failed');
+  const completion = { action: 'complete', id: job.id, claim: claimed.claim, result_uploaded: true };
+  await assert.rejects(queue.workerAction(completion), /Invalid result/);
+  const cameras = job.inputs.map(input => ({ camera_id: input.camera_id, raw_media_path: `${input.camera_id}-raw.mp4` }));
+  cameras.forEach(camera => objects.set(`jobs/${job.id}/outputs/${camera.raw_media_path}`, { metadata: { size: 10 } }));
+  const largeResult = { cameras, provenance: 'x'.repeat(5 * 1024 * 1024) };
+  objects.set(`jobs/${job.id}/outputs/result.json`, { value: largeResult });
+  await queue.workerAction(completion);
+  const view = await queue.view(await reload());
+  assert.equal(view.status, 'completed');
+  assert.equal(view.result.provenance.length, largeResult.provenance.length);
 });
 
 test('invalid offsets and camera coordinates cannot enter the GPU queue', async () => {
@@ -232,4 +258,148 @@ test('P-DESTRE campus clips are default raw inputs and independent sessions neve
  const job=await queue.jobAuth(guest(created.token),created.id);
  assert.equal(job.inputs.every(input=>input.timeline_known===false),true);
  assert.equal((await queue.view(job)).result,null);
+});
+
+async function uploadedJob(queue, objects) {
+  await queue.workerAction({ action: 'heartbeat' });
+  const access = await queue.createJob(guest(''), { consent: true, files });
+  const job = await queue.jobAuth(guest(access.token), access.id);
+  for (const input of job.inputs) objects.set(`jobs/${job.id}/${input.path}`, { metadata: { size: input.size } });
+  return { access, job, reload: () => queue.jobAuth(guest(access.token), access.id) };
+}
+
+test('retrying submission repairs a failed pending-marker write', async () => {
+  let fail = true;
+  const { queue, objects } = fixture(async (url, init, next) => {
+    if (fail && url.includes('/pending/') && init.method === 'POST') {
+      fail = false;
+      return Response.json({}, { status: 503 });
+    }
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await assert.rejects(queue.submit(job), error => error.status === 503);
+  await queue.submit(await reload());
+  assert.equal((await queue.workerAction({ action: 'claim' })).job?.id, job.id);
+});
+
+test('a failed claim signing request leaves the job available for retry', async () => {
+  let fail = true;
+  const { queue, objects } = fixture(async (url, init, next) => {
+    if (fail && url.includes('/object/sign/')) {
+      fail = false;
+      return Response.json({}, { status: 503 });
+    }
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  await assert.rejects(queue.workerAction({ action: 'claim' }), error => error.status === 503);
+  assert.equal((await reload()).status, 'queued');
+  assert.equal((await queue.workerAction({ action: 'claim' })).job?.id, job.id);
+});
+
+test('completed results can be viewed before annotated video exists or when rendering fails', async () => {
+  const { queue, objects } = fixture(async (url, init, next) => {
+    const path = new URL(url).pathname.split('/object/sign/multicam-demo/')[1];
+    if (path && !objects.has(path)) return Response.json({}, { status: 404 });
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  const cameras = job.inputs.map(input => ({ camera_id: input.camera_id, raw_media_path: `${input.camera_id}-raw.mp4` }));
+  for (const camera of cameras) objects.set(`jobs/${job.id}/outputs/${camera.raw_media_path}`, { metadata: { size: 10 } });
+  await queue.workerAction({ action: 'complete', id: job.id, claim: claimed.claim, result: { cameras } });
+  const rendering = await queue.view(await reload());
+  assert.equal(rendering.asset_status, 'rendering');
+  assert.match(rendering.result.cameras[0].raw_media_path, /CAM-1-raw.mp4/);
+  assert.equal(rendering.result.cameras[0].media_path, rendering.result.cameras[0].raw_media_path);
+  await queue.workerAction({ action: 'assets_failed', id: job.id, claim: claimed.claim });
+  assert.equal((await queue.view(await reload())).asset_status, 'failed');
+});
+
+test('invalid JSON object and duplicate camera results are client errors', async () => {
+  const { queue, objects } = fixture();
+  for (const body of ['null', '[]', 'true']) {
+    await assert.rejects(queue.jsonBody(new Request('https://demo.test', { method: 'POST', body })), error => error.status === 400);
+  }
+  const { job } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  for (const input of job.inputs) objects.set(`jobs/${job.id}/outputs/${input.camera_id}-raw.mp4`, { metadata: { size: 10 } });
+  for (const cameras of [[{ camera_id: 'CAM-1' }, { camera_id: 'CAM-1' }], [null, { camera_id: 'CAM-2' }]]) {
+    await assert.rejects(queue.workerAction({ action: 'complete', id: job.id, claim: claimed.claim, result: { cameras } }), error => error.status === 400);
+  }
+});
+
+test('a stale upload snapshot cannot reset a claimed job to queued', async () => {
+  const { queue, objects } = fixture();
+  const { job, reload } = await uploadedJob(queue, objects);
+  const stale = await reload();
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  assert.equal((await queue.submit(stale)).status, 'processing');
+  assert.equal((await reload()).claim, claimed.claim);
+});
+
+test('worker can retry a failed claim-state write and concurrent pollers get only one claim', async () => {
+  let fail = true;
+  const { queue, objects } = fixture(async (url, init, next) => {
+    if (fail && url.endsWith('/state.json') && init.method === 'POST' && JSON.parse(init.body).status === 'processing') {
+      fail = false;
+      return Response.json({}, { status: 503 });
+    }
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  await assert.rejects(queue.workerAction({ action: 'claim' }), error => error.status === 503);
+  assert.equal((await reload()).status, 'queued');
+  const claims = await Promise.all([
+    queue.workerAction({ action: 'claim' }),
+    queue.workerAction({ action: 'claim' }),
+  ]);
+  assert.equal(claims.filter(result => result.job).length, 1);
+  assert.equal((await reload()).claim, claims.find(result => result.job).job.claim);
+});
+
+test('a failed pending cleanup does not prevent delivery of a committed claim', async () => {
+  let fail = true;
+  const { queue, objects } = fixture(async (url, init, next) => {
+    if (fail && init.method === 'DELETE' && JSON.parse(init.body).prefixes.some(path => path.startsWith('pending/'))) {
+      fail = false;
+      return Response.json({}, { status: 503 });
+    }
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  assert.equal((await reload()).claim, claimed.claim);
+  assert.equal((await queue.workerAction({ action: 'claim' })).job, null);
+  assert.equal(objects.has(`pending/${job.id}.json`), false);
+});
+
+test('a storage bad request is not mistaken for a missing job', async () => {
+  const { queue } = fixture(async () => Response.json({ statusCode: '400', error: 'Bad Request' }, { status: 400 }));
+  await assert.rejects(queue.read('jobs/test/state.json'), error => error.status === 503);
+  const missing = fixture(async () => Response.json({ statusCode: '404', error: 'not_found' }, { status: 400 }));
+  assert.equal(await missing.queue.read('jobs/test/state.json'), null);
+});
+
+test('claim acquisition recovers when storage commits the lock but loses the response', async () => {
+  let fail = true;
+  const { queue, objects } = fixture(async (url, init, next) => {
+    if (fail && url.includes('/claims/') && init.method === 'POST') {
+      fail = false;
+      await next(url, init);
+      throw new Error('Connection reset');
+    }
+    return next(url, init);
+  });
+  const { job, reload } = await uploadedJob(queue, objects);
+  await queue.submit(job);
+  const { job: claimed } = await queue.workerAction({ action: 'claim' });
+  assert.equal((await reload()).claim, claimed.claim);
 });

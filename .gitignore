@@ -19,6 +19,7 @@ frontend/.env.local
 .taste-skill/
 artifacts/
 output/
+/outputs/mot17-30-epochs/people-fixed-camera/checkpoint_best_total.pth
 tmp/
 test_data/
 /*.jpg

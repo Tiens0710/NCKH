@@ -5,7 +5,7 @@ export type SearchFilters = { query: string; exclude: string; cameraId: string; 
 export const EMPTY_SEARCH: SearchFilters = { query: '', exclude: '', cameraId: '', upper: '', lower: '', start: '', end: '', minSpan: '', direction: '', excludedKeys: [] };
 export type SearchMatch = { row: Appearance; reasons: string[]; direction: string; observedTimes: number[] };
 export function validateSearch(filters: SearchFilters): string {
-  if (filters.exclude.trim() && queryTerms(filters.exclude).some(t => !/^(?:(?:upper|lower)_)?(?:white|black|gray|red|orange|brown|yellow|green|blue|purple|pink)$/.test(t))) return 'Phần loại trừ hiện hỗ trợ màu áo/quần, ví dụ: áo trắng.';
+  if (filters.exclude.trim() && queryTerms(filters.exclude).some(t => !/^(?:(?:upper|lower)_)?(?:white|black|gray|red|orange|brown|yellow|green|blue|purple|pink|beige)$/.test(t))) return 'Phần loại trừ hiện hỗ trợ màu áo/quần, ví dụ: áo trắng.';
   for (const key of ['start','end','minSpan'] as const) if (filters[key] !== '' && (!Number.isFinite(Number(filters[key])) || Number(filters[key]) < 0)) return 'Thời gian phải là số giây không âm.';
   if (filters.start !== '' && filters.end !== '' && Number(filters.start) > Number(filters.end)) return 'Mốc bắt đầu phải nhỏ hơn hoặc bằng mốc kết thúc.';
   return '';

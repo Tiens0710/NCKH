@@ -8,7 +8,7 @@ COLORS = dict(white="white", trang="white", black="black", den="black", toi="bla
               gray="gray", grey="gray", xam="gray", ghi="gray", red="red", do="red",
               orange="orange", cam="orange", brown="brown", nau="brown", yellow="yellow",
               vang="yellow", green="green", luc="green", blue="blue", purple="purple",
-              tim="purple", pink="pink", hong="pink")
+              tim="purple", pink="pink", hong="pink", beige="beige", be="beige")
 STOP = set("tim kiem nguoi ng mac mau va voi co la cho toi person wearing and".split())
 
 

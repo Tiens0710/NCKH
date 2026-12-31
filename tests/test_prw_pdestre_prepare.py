@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 from scipy.io import savemat
 
-from notebooks.prw_pdestre_prepare import (
+from notebooks.people.prw_pdestre_prepare import (
     clip_xywh, discover, group_split, iter_images, mat_strings, parse_pdestre,
     pdestre_records, prepare, prw_records,
 )

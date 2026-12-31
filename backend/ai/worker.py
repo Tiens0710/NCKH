@@ -20,9 +20,9 @@ from supabase import Client, create_client
 
 from backend.app.config import get_settings
 
-from .retinanet import DetectionOptions, detect_video, load_detector
-from .tracking import assign_tracks
-from .reid import MODEL_NAME as REID_MODEL, MODEL_VERSION as REID_VERSION, crop_track_representatives, embed_images, load_extractor
+from .detection.retinanet import DetectionOptions, detect_video, load_detector
+from .tracking.tracking import assign_tracks
+from .appearance.reid import MODEL_NAME as REID_MODEL, MODEL_VERSION as REID_VERSION, crop_track_representatives, embed_images, load_extractor
 
 
 LOGGER = logging.getLogger(__name__)
@@ -312,7 +312,7 @@ def main() -> None:
             if detector is None:
                 try:
                     if args.detector == "rfdetr-medium":
-                        from .rfdetr_detector import load_detector as load_rfdetr
+                        from .detection.rfdetr_detector import load_detector as load_rfdetr
                         detector = load_rfdetr(args.device, precision=args.rfdetr_precision)
                     else:
                         detector = load_detector(args.device)

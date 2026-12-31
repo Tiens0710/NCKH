@@ -1,13 +1,17 @@
 """Quality gates, association decisions and privacy boundaries without model downloads."""
+from contextlib import nullcontext
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
 
 from backend.multicam.association import associate_tracks
 from backend.multicam.config import PipelineConfig
-from backend.multicam.face import FaceSampler, REFERENCE, align_face, public_face_summary, select_faces
+from backend.multicam.face import FaceSampler, REFERENCE, align_face, carry_face_boxes, public_face_summary, select_faces
+from backend.multicam.face_models import RetinaFaceAdaFace, RetinaFaceArcFace
 
 
 def options(**fields):
@@ -93,6 +97,38 @@ class FaceQualityTests(unittest.TestCase):
         tiny = row.copy(); tiny[2:4] = [35, 40]
         self.assertEqual(select_faces(image, [tiny], [person], config), {})
 
+    def test_landmarks_must_belong_to_detected_face(self):
+        image = np.full((240, 240, 3), 100, np.uint8)
+        row = np.r_[20, 20, 100, 110, .99, (REFERENCE + 100).ravel()]
+        person = dict(track_key="A:1", xyxy=[0, 0, 110, 200])
+        self.assertEqual(select_faces(image, [row], [person], options(face_min_sharpness=0)), {})
+
+    def test_consistency_checks_each_accepted_sample(self):
+        embeddings = iter([vector(), .8 * vector() + .6 * vector(1),
+                           .4 * vector() + np.sqrt(.84) * vector(1)])
+        class Analyzer:
+            def analyze(self, image, people, keys):
+                return {key: dict(embedding=next(embeddings), sharpness=100., size_pixels=64.) for key in keys}
+        sampler = FaceSampler(options(), Analyzer())
+        person = [dict(track_key="A:1", xyxy=[0, 0, 100, 100])]
+        for timestamp in (0, 1, 2):
+            sampler.observe(np.zeros((100, 100, 3), np.uint8), person, timestamp, "A")
+        self.assertEqual(sampler.summary("A:1")["accepted_samples"], 2)
+
+    def test_arcface_required_proposal_cannot_be_missing(self):
+        adapter = RetinaFaceArcFace.__new__(RetinaFaceArcFace)
+        adapter.config = SimpleNamespace(face_require_rfdetr=True, face_detection_threshold=.9)
+        adapter.face_boxes = None
+        adapter.detector = SimpleNamespace(detect_faces=lambda *args, **kwargs: self.fail("unexpected detection"))
+        with patch.dict("sys.modules", {"torch": SimpleNamespace(inference_mode=nullcontext)}):
+            self.assertEqual(adapter.analyze(None, [], set()), {})
+
+    def test_arcface_invalid_query_is_unknown(self):
+        adapter = RetinaFaceArcFace.__new__(RetinaFaceArcFace)
+        adapter.config = options()
+        adapter.gallery = {"person": vector()}
+        self.assertEqual(adapter.match(np.full(512, np.nan)), "Unknown")
+
     def test_sampling_rate_budgets_consistency_and_finite_templates(self):
         class Fake:
             calls = 0
@@ -126,8 +162,38 @@ class FaceQualityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "adapter was not loaded"):
                 process_experiment(options(), Path(directory), None, None)
 
+    def test_head_crop_uses_source_pixels_for_quality_and_alignment(self):
+        import torch
+
+        adapter = RetinaFaceAdaFace.__new__(RetinaFaceAdaFace)
+        adapter.device = "cpu"
+        adapter.config = options(face_min_sharpness=0)
+        adapter.recognizer = lambda tensor: (torch.ones((len(tensor), 512)), None)
+        person = {"track_key": "A:1", "xyxy": [0, 0, 120, 300]}
+        frame = np.zeros((300, 120, 3), np.uint8)
+
+        def analyze(scale):
+            # Head crop is 120x126, enlarged exactly three times.
+            row = np.r_[np.array([22, 32, 90, 105]) * scale, .99, (REFERENCE * scale).ravel()]
+            adapter.detector = SimpleNamespace(detect_faces=lambda image, **_: [np.r_[row[:4]*3, row[4], row[5:]*3]]
+                                               if image.shape[:2] == (378, 360) else [])
+            return adapter.analyze(frame, [person], {"A:1"})
+
+        self.assertEqual(analyze(1)["A:1"]["size_pixels"], 68)
+        self.assertEqual(analyze(.5), {})
+
 
 class FaceAssociationTests(unittest.TestCase):
+    def test_face_overlay_follows_track_between_scans_without_surviving_a_gap(self):
+        cache = {}
+        person = {"track_key": "A:1", "xyxy": [10, 20, 70, 220]}
+        face = [25, 25, 52, 55]
+        np.testing.assert_array_equal(carry_face_boxes(cache, [face], [person], 0, 1), [face])
+        person["xyxy"] = [20, 25, 80, 225]
+        np.testing.assert_array_equal(carry_face_boxes(cache, None, [person], .9, 1), [[35, 30, 62, 60]])
+        self.assertEqual(carry_face_boxes(cache, None, [], .95, 1), [])
+        self.assertEqual(carry_face_boxes(cache, None, [person], .97, 1), [])
+
     def test_face_matches_despite_different_clothes_and_overlapping_camera_time(self):
         tracks = [track("A", 1, 0, vector()), track("B", 1, 1, vector(), [0., 1.])]
         links = associate_tracks(tracks, options())
@@ -159,6 +225,53 @@ class FaceAssociationTests(unittest.TestCase):
         links = associate_tracks(tracks, options())
         self.assertEqual(len(links), 1)
         self.assertNotEqual(tracks[1]["global_person_id"], tracks[2]["global_person_id"])
+
+    def test_below_threshold_runner_up_still_counts_for_ambiguity(self):
+        near = .54 * vector() + np.sqrt(1 - .54**2) * vector(1)
+        best = .56 * vector() + np.sqrt(1 - .56**2) * vector(2)
+        tracks = [track("A", 1, 0, best), track("A", 2, 0, near), track("B", 1, 8, vector())]
+        self.assertEqual(associate_tracks(tracks, options()), [])
+        self.assertEqual(tracks[-1]["association_status"], "ambiguous")
+
+    def test_fallback_methods_consider_runner_up_below_threshold(self):
+        for body_reid in (False, True):
+            with self.subTest(body_reid=body_reid):
+                config = options(body_reid=body_reid)
+                threshold = config.body_match_threshold if body_reid else config.match_threshold
+                high, low = threshold + .01, threshold - .01
+                features = [[high, np.sqrt(1 - high**2)], [low, np.sqrt(1 - low**2)], [1., 0.]]
+                tracks = [track("A", 1, 0, appearance=features[0]),
+                          track("A", 2, 0, appearance=features[1]),
+                          track("B", 1, 8, appearance=features[2])]
+                if body_reid:
+                    for item, feature in zip(tracks, features):
+                        item["_body_embeddings"] = np.array([feature], dtype=np.float32)
+                self.assertEqual(associate_tracks(tracks, config), [])
+                self.assertEqual(tracks[-1]["association_status"], "ambiguous")
+
+    def test_face_below_threshold_does_not_suppress_other_identity_fallback(self):
+        tracks = [track("A", 1, 0, vector(1)), track("A", 2, 0), track("B", 1, 8, vector())]
+        links = associate_tracks(tracks, options())
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["from_track"], "A:2")
+        self.assertEqual(links[0]["method"], "clothing")
+
+    def test_reassociation_clears_stale_similarity(self):
+        tracks = [track("A", 1, 0), track("B", 1, 8)]
+        associate_tracks(tracks, options())
+        self.assertIsNotNone(tracks[1]["best_similarity"])
+        tracks[1]["sample_count"] = 1
+        associate_tracks(tracks, options())
+        self.assertIsNone(tracks[1]["best_similarity"])
+
+    def test_same_camera_face_conflict_cannot_be_bypassed_by_faceless_history(self):
+        tracks = [track("A", 1, 0, vector()), track("B", 1, 8), track("A", 2, 16, vector(1))]
+        self.assertEqual(len(associate_tracks(tracks, options())), 1)
+        self.assertNotEqual(tracks[0]["global_person_id"], tracks[2]["global_person_id"])
+
+    def test_overflowing_embedding_does_not_create_face_evidence(self):
+        tracks = [track("A", 1, 0, vector()), track("B", 1, 8, np.full(512, 1e30, np.float32))]
+        self.assertEqual(associate_tracks(tracks, options())[0]["method"], "clothing")
 
     def test_invalid_embedding_is_not_face_evidence(self):
         tracks = [track("A", 1, 0, vector()), track("B", 1, 8, np.full(512, np.nan))]

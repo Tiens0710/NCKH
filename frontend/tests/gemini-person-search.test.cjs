@@ -31,7 +31,7 @@ function fixture(providerIntent = intent, status = 200) {
   class QueueError extends Error { constructor(message, status) { super(message); this.status = status; } }
   const queue = { QueueError, read: async path => objects.get(path) ?? null,
     write: async (path, value, overwrite = true) => { if (!overwrite && objects.has(path)) return false; objects.set(path, value); return true; } };
-  const module = compile('lib/gemini-person-search.ts', { 'server-only': {}, './demo-queue': queue, './person-intent': intentModule }, {
+  const searchModule = compile('lib/gemini-person-search.ts', { 'server-only': {}, './demo-queue': queue, './person-intent': intentModule }, {
     process: { env: { GEMINI_API_KEY: 'secret-key', MULTICAM_WORKER_TOKEN: 'test-worker' } },
     fetch: async (url, options) => {
       calls++;
@@ -44,7 +44,7 @@ function fixture(providerIntent = intent, status = 200) {
       return Response.json(status === 200 ? { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(providerIntent) }] } }] } : { error: { message: 'PRIVATE PROVIDER ERROR' } }, { status });
     },
   });
-  return { module, objects, calls: () => calls };
+  return { module: searchModule, objects, calls: () => calls };
 }
 test('deduplicates concurrent searches and caches by normalized query without storing raw input', async () => {
   const f = fixture();

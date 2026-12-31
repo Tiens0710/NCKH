@@ -70,41 +70,6 @@
     ]
   },
   {
-    "id": "epfl-terrace",
-    "title": "EPFL Terrace · sân ngoài trời",
-    "description": "Ba camera thật quan sát cùng sân ngoài trời, nhiều hướng di chuyển và kích thước người khác nhau.",
-    "challenge": "Ngoài trời · giao cắt · thay đổi tỷ lệ",
-    "source_name": "CVLab – EPFL",
-    "source_url": "https://www.epfl.ch/labs/cvlab/data/data-pom-index-php/",
-    "license": "Copyright CVLab EPFL · research use only",
-    "simulation": false,
-    "duration_seconds": 12,
-    "start_seconds": 45,
-    "cameras": [
-      {
-        "name": "Camera 1 (nguồn c0)",
-        "file": "epfl-terrace/CAM-1.mp4",
-        "size": 430833,
-        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c0.avi",
-        "timeline_start_seconds": 0
-      },
-      {
-        "name": "Camera 2 (nguồn c1)",
-        "file": "epfl-terrace/CAM-2.mp4",
-        "size": 389573,
-        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c1.avi",
-        "timeline_start_seconds": 0
-      },
-      {
-        "name": "Camera 3 (nguồn c2)",
-        "file": "epfl-terrace/CAM-3.mp4",
-        "size": 426493,
-        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c2.avi",
-        "timeline_start_seconds": 0
-      }
-    ]
-  },
-  {
     "id": "epfl-passageway",
     "title": "EPFL Passageway · đường hầm thiếu sáng",
     "description": "Ba camera thật ở lối đi ngầm; ánh sáng yếu và chất lượng video thấp là thử thách cho phát hiện người, màu trang phục.",
@@ -170,6 +135,41 @@
         "file": "epfl-basketball/CAM-3.mp4",
         "size": 420889,
         "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video2/www/match5-c2.avi",
+        "timeline_start_seconds": 0
+      }
+    ]
+  },
+  {
+    "id": "epfl-terrace",
+    "title": "EPFL Terrace · sân ngoài trời",
+    "description": "Ba camera thật quan sát cùng sân ngoài trời, nhiều hướng di chuyển và kích thước người khác nhau.",
+    "challenge": "Ngoài trời · giao cắt · thay đổi tỷ lệ",
+    "source_name": "CVLab – EPFL",
+    "source_url": "https://www.epfl.ch/labs/cvlab/data/data-pom-index-php/",
+    "license": "Copyright CVLab EPFL · research use only",
+    "simulation": false,
+    "duration_seconds": 15,
+    "start_seconds": 45,
+    "cameras": [
+      {
+        "name": "Camera 1 (nguồn c0)",
+        "file": "epfl-terrace/CAM-1.mp4",
+        "size": 430833,
+        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c0.avi",
+        "timeline_start_seconds": 0
+      },
+      {
+        "name": "Camera 2 (nguồn c1)",
+        "file": "epfl-terrace/CAM-2.mp4",
+        "size": 389573,
+        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c1.avi",
+        "timeline_start_seconds": 0
+      },
+      {
+        "name": "Camera 3 (nguồn c2)",
+        "file": "epfl-terrace/CAM-3.mp4",
+        "size": 426493,
+        "source_url": "https://documents.epfl.ch/groups/c/cv/cvlab-pom-video3/www/terrace1-c2.avi",
         "timeline_start_seconds": 0
       }
     ]

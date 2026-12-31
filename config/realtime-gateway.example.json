@@ -1,6 +1,7 @@
 {
   "consent": false,
   "device": "auto",
+  "checkpoint": "checkpoint_best_total.pth",
   "target_fps": 2,
   "threshold": 0.4,
   "origins": ["https://frontend-peach-zeta-37.vercel.app"],

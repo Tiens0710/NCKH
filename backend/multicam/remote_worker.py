@@ -16,7 +16,7 @@ MAX_BYTES = 48 * 1024 * 1024
 MAX_VIDEO_EDGE = 1280
 MAX_VIDEO_FPS = 10
 MAX_VIDEO_SECONDS = 30
-STAGES = {"preparing": "Chuẩn bị video", "loading_models": "Đang nạp RF-DETR", "loading_faces": "Đang nạp RetinaFace + AdaFace",
+STAGES = {"preparing": "Chuẩn bị video", "loading_models": "Đang nạp RF-DETR", "loading_faces": "Đang nạp RetinaFace + AdaFace", "loading_clothing": "Đang nạp mô hình màu",
           "tracking": "Phát hiện người và tracking", "completed": "Đang lưu kết quả nhận diện"}
 
 
@@ -49,10 +49,12 @@ def apply_capture_metadata(result: dict, job: dict) -> None:
             for frame in camera["frames"]:
                 for detection in frame["detections"]:
                     detection["global_person_id"] = None
+                    detection["association_status"] = "unsynchronized"
 
 
-def normalize_video(source: Path, target: Path) -> None:
-    """Decode only the first 30 seconds; bound resolution, fps and output frames."""
+def normalize_video(source: Path, target: Path, *, max_seconds: int = MAX_VIDEO_SECONDS,
+                    start_seconds: float = 0, max_edge: int = MAX_VIDEO_EDGE) -> None:
+    """Decode a bounded time window and cap resolution, fps and output frames."""
     import cv2
     from .video_io import H264Writer
     capture = cv2.VideoCapture(str(source))
@@ -62,12 +64,14 @@ def normalize_video(source: Path, target: Path) -> None:
         width, height = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         if not capture.isOpened() or not 1 <= fps <= 240 or min(width, height) < 16 or max(width, height) > 4096:
             raise ValueError("Video không hợp lệ hoặc độ phân giải vượt 4096px")
-        scale = min(1, MAX_VIDEO_EDGE / max(width, height))
+        scale = min(1, max_edge / max(width, height))
         size = tuple(max(2, int(value * scale) // 2 * 2) for value in (width, height))
         output_fps = min(MAX_VIDEO_FPS, fps)
         writer = H264Writer(target, output_fps, *size)
+        if start_seconds and not capture.set(cv2.CAP_PROP_POS_MSEC, start_seconds * 1000):
+            raise ValueError(f"Cannot seek to {start_seconds} seconds in {source.name}")
         written, next_time = 0, 0.0
-        for index in range(min(int(fps * MAX_VIDEO_SECONDS), 7200)):
+        for index in range(min(int(fps * max_seconds), 7200)):
             ok, image = capture.read()
             if not ok: break
             timestamp = index / fps
@@ -111,7 +115,7 @@ class RemoteWorker:
                     stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8",
                 )
-        self.child.stdin.write(json.dumps({"manifest": str(manifest)}) + "\n")
+        self.child.stdin.write(json.dumps({"manifest": str(manifest), "run_id": context["id"]}) + "\n")
         self.child.stdin.flush()
         marker = output / "exit.json"
         status = output / "status.json"
@@ -170,8 +174,9 @@ class RemoteWorker:
         from .report import render_overview, render_videos
         from .public_demo import build_public_demo_result
         identifier = str(UUID(job["id"]))
-        workspace = self.root / identifier
-        workspace.mkdir(exist_ok=False)
+        # Each claim gets a private working directory; an interrupted claim may leave files.
+        import tempfile
+        workspace = Path(tempfile.mkdtemp(prefix=f"{identifier}-", dir=self.root))
         context = {"id": identifier, "claim": job["claim"]}
         started = time.monotonic()
         pipeline_started = False
@@ -180,22 +185,44 @@ class RemoteWorker:
         ready_at = None
         render_upload_seconds = 0.0
         try:
+            regions = json.loads(os.environ.get("MULTICAM_FAR_ROIS", "{}"))
             cameras = []
             for index, item in enumerate(job["inputs"]):
                 camera_id = f"CAM-{index + 1}"
                 raw, normalized = workspace / f"input-{index}.bin", workspace / f"{camera_id}.mp4"
                 self.api("progress", **context, stage=f"Chuẩn bị camera {index + 1}", progress=0.02)
                 self.download(item["url"], raw)
-                normalize_video(raw, normalized)
+                legacy_roi = item.get("far_roi")
+                far_rois = regions.get(item.get("name", ""), []) if legacy_roi is None else []
+                # Preserve more detail for cameras with configured distant crops.
+                normalize_video(raw, normalized, max_edge=1920 if legacy_roi is not None or far_rois else MAX_VIDEO_EDGE)
                 cameras.append({"camera_id": camera_id, "name": item.get("name", f"Camera {index + 1}"), "video_path": str(normalized),
-                                "timeline_start_seconds": item.get("timeline_start_seconds", 0)})
+                                "timeline_start_seconds": item.get("timeline_start_seconds", 0),
+                                "far_roi": legacy_roi, "far_rois": far_rois})
             manifest = workspace / "manifest.json"
             face_enabled = os.environ.get("MULTICAM_FACE_ENABLED", "0") == "1"
             face_checkpoint = os.environ.get("ADAFACE_CHECKPOINT") if face_enabled else None
             if face_enabled and (not face_checkpoint or not Path(face_checkpoint).is_file()):
                 raise RuntimeError("AdaFace enabled but checkpoint missing; run face model setup before starting worker")
+            detector_checkpoint = os.environ.get("MULTICAM_RFDETR_CHECKPOINT")
+            if detector_checkpoint and not Path(detector_checkpoint).is_file():
+                raise FileNotFoundError("Configured RF-DETR checkpoint is unavailable")
             manifest.write_text(json.dumps({"cameras": cameras, "device": "cuda", "frame_stride": 1,
-                                           "inference_resolution": 768, "detection_threshold": 0.4,
+                                           "attribute_interval_seconds": float(os.environ.get("MULTICAM_ATTRIBUTE_INTERVAL", "0")),
+                                           "clothing_pose": os.environ.get("MULTICAM_CLOTHING_POSE") == "1",
+                                           "clothing_method": os.environ.get("MULTICAM_CLOTHING_METHOD", "lab"),
+                                           "clothing_opencv_upper": os.environ.get("MULTICAM_OPENCV_UPPER"),
+                                           "clothing_opencv_lower": os.environ.get("MULTICAM_OPENCV_LOWER"),
+                                           "clothing_schp_checkpoint": os.environ.get("MULTICAM_SCHP_CHECKPOINT"),
+                                           "clothing_cnn_checkpoint": os.environ.get("MULTICAM_COLOR_CNN_CHECKPOINT"),
+                                           "clothing_schp_source": os.environ.get("MULTICAM_SCHP_SOURCE"),
+                                           "body_reid": os.environ.get("MULTICAM_BODY_REID") == "1",
+                                           "checkpoint": detector_checkpoint,
+                                           "person_checkpoint": os.environ.get("MULTICAM_PEOPLE_CHECKPOINT"),
+                                           "tracker": os.environ.get("MULTICAM_TRACKER", "strongsort"),
+                                           "person_from_coco": os.environ.get("MULTICAM_PERSON_FROM_COCO") == "1",
+                                           "inference_resolution": 576 if detector_checkpoint else 768,
+                                           "detection_threshold": float(os.environ.get("MULTICAM_DETECTION_THRESHOLD", "0.4")),
                                            "simulation": job.get("simulation", True),
                                            "face_enabled": face_enabled, "face_checkpoint": face_checkpoint,
                                            "provenance": job.get("provenance", "Guest-provided camera simulation; first 30 seconds")}),
@@ -224,7 +251,8 @@ class RemoteWorker:
             pending.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
             pending.replace(retained)
             LOG.info("%s | search index ready: %s tracks | %s", identifier[:8], len(payload["tracks"]), retained)
-            self.api("complete", **context, result=payload)
+            self.upload_file(retained, outputs["result.json"], "application/json")
+            self.api("complete", **context, result_uploaded=True)
             job_completed = True
             ready_at = time.monotonic()
             LOG.info("%s results ready on web: %s tracks", identifier[:8], len(result["tracks"]))
@@ -285,7 +313,7 @@ class RemoteWorker:
             if pipeline_started and not pipeline_finished:
                 self.stop_pipeline()
             # Exact per-job temporary directory, never the shared workspace/root.
-            if workspace.parent == self.root and workspace.name == identifier:
+            if workspace.parent == self.root and workspace.name.startswith(identifier + "-"):
                 shutil.rmtree(workspace)
 
     def run(self):

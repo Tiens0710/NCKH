@@ -1,0 +1,35 @@
+{
+  "frame": "MOT17-02-SDP/000001.jpg",
+  "checkpoint_sha256": "e2ed41b48c88d9630839949642e4bc4f108eb5effb58731a09047ac241342662",
+  "confidence": 0.5,
+  "iou": 0.5,
+  "ground_truth": 22,
+  "rois_normalized": [
+    [
+      0.19,
+      0.32,
+      0.52,
+      0.68
+    ],
+    [
+      0.45,
+      0.32,
+      0.72,
+      0.63
+    ]
+  ],
+  "gained": 3,
+  "lost": 0,
+  "full": {
+    "tp": 7,
+    "fp": 5,
+    "fn": 15,
+    "ignored": 3
+  },
+  "full_plus_crops": {
+    "tp": 10,
+    "fp": 7,
+    "fn": 12,
+    "ignored": 3
+  }
+}

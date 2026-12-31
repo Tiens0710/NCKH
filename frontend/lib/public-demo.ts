@@ -37,6 +37,7 @@ export type DemoCamera = {
     frame_index: number;
     time_seconds: number;
     detections: DemoDetection[];
+    face_boxes?: [number, number, number, number][];
   }[];
 };
 
@@ -58,13 +59,13 @@ export type PublicDemoResult = {
   source: { name: string; url: string };
   cameras: DemoCamera[];
   tracks: DemoTrack[];
-  links: { from_track: string; to_track: string; similarity: number }[];
+  links: { from_track: string; to_track: string; similarity: number; method?: string }[];
   metrics: { sampled_frames: number; processing_fps: number; inference_fps: number };
 };
 
 export const DEMO_ASSETS = "/demo/mars";
 export const COLOR_SWATCHES: Record<string, string> = {
-  black: "#323842", white: "#f1f1ec", gray: "#8e939b", red: "#e96161",
+  beige: "#d6c5a7", black: "#323842", white: "#f1f1ec", gray: "#8e939b", red: "#e96161",
   orange: "#ef9340", brown: "#a87651", yellow: "#e5cd45", green: "#61bc86",
   blue: "#5299f6", purple: "#a181d0", pink: "#e39dbe", unknown: "#919aab",
 };

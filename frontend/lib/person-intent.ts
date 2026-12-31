@@ -1,6 +1,6 @@
 import type { DemoTrack } from "./public-demo";
 
-export const SEARCH_COLORS = ["black", "white", "gray", "red", "orange", "brown", "yellow", "green", "blue", "purple", "pink"] as const;
+export const SEARCH_COLORS = ["black", "white", "gray", "red", "orange", "brown", "yellow", "green", "blue", "purple", "pink", "beige"] as const;
 export type SearchColor = typeof SEARCH_COLORS[number];
 export type OutfitFilter = { upper: SearchColor[]; lower: SearchColor[]; exclude_upper: SearchColor[]; exclude_lower: SearchColor[] };
 export type PersonIntent = { status: "ok" | "clarify" | "unsupported"; message: string; alternatives: OutfitFilter[] };

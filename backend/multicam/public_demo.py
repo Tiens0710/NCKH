@@ -17,10 +17,17 @@ def build_public_demo_result(result: dict, source: dict | None = None) -> dict:
     payload = {key: result[key] for key in ("schema_version", "simulation", "provenance",
                                             "appearance_method", "links", "metrics")}
     payload["mode"] = "recorded_inference"
+    payload["clothing_analysis"] = result.get("clothing_analysis", {"method": "lab"})
     payload["face_analysis"] = result.get("face_analysis", {"enabled": False})
     payload["detector"] = {key: result["detector"][key] for key in ("name", "device", "fine_tuned")}
     if "resolution" in result["detector"]:
         payload["detector"]["resolution"] = result["detector"]["resolution"]
+    if person := result["detector"].get("person_detector"):
+        payload["detector"]["person_detector"] = {
+            key: person[key] for key in ("name", "weights_sha256", "fine_tuned")
+        }
+        if "precision" in person:
+            payload["detector"]["person_detector"]["precision"] = person["precision"]
     payload["config"] = {key: result["config"][key] for key in ("frame_stride", "detection_threshold", "match_threshold")}
     payload["source"] = source or {"name": "MARS", "url": "https://zheng-lab.cecs.anu.edu.au/Project/project_mars.html"}
     payload["cameras"], payload["tracks"] = [], []

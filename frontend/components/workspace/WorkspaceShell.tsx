@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { Building2, Camera, Download, Search, X, Settings2 } from "lucide-react";
+import { Camera, Download, Search, X, Settings2 } from "lucide-react";
 import { downloadJson, useWorkspace } from "./WorkspaceProvider";
 import { Modal } from "./Modal";
 
@@ -35,7 +35,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   return <div className="ct-app ct-operator ct-glass ct-simple">
     <a className="ct-skip" href="#main-content">Đến nội dung chính</a>
     <header className="ct-header"><div className="ct-header-inner">
-      <Link href="/workspace" className="ct-brand"><Building2 size={22} strokeWidth={1.7} /><span>Campus Trace<small>Đại học Cần Thơ</small></span></Link>
       <nav className="ct-navigation ct-top-nav" aria-label="Chức năng chính"><div>
         {navigation.map(({ href, label, Icon }) => (
           <Link key={href} href={href} aria-current={path === href || href === "/workspace/people" && path === "/workspace/journey" ? "page" : undefined} onClick={() => app.setSearchOpen(false)}>

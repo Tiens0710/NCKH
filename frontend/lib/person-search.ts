@@ -4,7 +4,7 @@ const normalize = (text: string) => text.toLowerCase().normalize("NFD").replace(
 const COLORS: Record<string, string> = { trang: "white", white: "white", den: "black", black: "black", toi: "black",
   xam: "gray", ghi: "gray", gray: "gray", grey: "gray", do: "red", red: "red", cam: "orange", orange: "orange",
   nau: "brown", brown: "brown", vang: "yellow", yellow: "yellow", luc: "green", green: "green", blue: "blue",
-  tim: "purple", purple: "purple", hong: "pink", pink: "pink" };
+  tim: "purple", purple: "purple", hong: "pink", pink: "pink", be: "beige", beige: "beige" };
 const STOP = new Set(["tim", "kiem", "nguoi", "ng", "mac", "mau", "va", "voi", "co", "la", "cho", "toi", "person", "wearing", "and"]);
 
 export function queryTerms(query: string): string[] {

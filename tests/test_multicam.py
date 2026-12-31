@@ -234,7 +234,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             run_id = "411a584e-33a7-4a59-954a-1fd30d272a5e"
             observed = []
 
-            def process(options, output, detector, factory, progress, face_analyzer=None):
+            def process(options, output, detector, factory, progress, face_analyzer=None, copy_input_media=True):
                 self.assertIsNone(face_analyzer)
                 for elapsed in (-100, 1000, 0):
                     progress({"elapsed_seconds": elapsed, "stage": "tracking"})

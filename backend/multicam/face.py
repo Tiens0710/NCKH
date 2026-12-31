@@ -10,6 +10,40 @@ REFERENCE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]
                       [41.5493, 92.3655], [70.7299, 92.2041]], dtype=np.float64)
 
 
+def carry_face_boxes(last, observed, people, seconds, max_age):
+    """Carry display boxes only while their track remains visible between scans."""
+    tracked = {p["track_key"]: np.asarray(p["xyxy"]) for p in people if p.get("eligible", True)}
+    if observed is not None:
+        last.clear()
+        for box in observed:
+            x1, y1, x2, y2 = box
+            if not np.isfinite(box).all() or x2 <= x1 or y2 <= y1:
+                continue
+            owners = []
+            for person in people:
+                left, top, right, bottom = person["xyxy"]
+                height = bottom - top
+                if (left <= x1 < x2 <= right and top - .08 * height <= y1 < y2 <= top + .45 * height
+                        and y2 - y1 <= .35 * height):
+                    owners.append(person["track_key"])
+            if len(owners) == 1 and owners[0] in tracked:
+                key = owners[0]
+                last.setdefault(key, []).append((seconds, np.asarray(box), tracked[key]))
+    boxes = []
+    for key, entries in list(last.items()):
+        if key not in tracked or seconds - entries[0][0] > max_age:
+            del last[key]
+            continue
+        # Multiple proposals in the same head region are ambiguous.
+        if len(entries) != 1:
+            continue
+        _, box, original = entries[0]
+        current = tracked[key]
+        scale = (current[2:] - current[:2]) / (original[2:] - original[:2])
+        boxes.append((box - np.tile(original[:2], 2)) * np.tile(scale, 2) + np.tile(current[:2], 2))
+    return boxes
+
+
 def align_face(image: np.ndarray, landmarks: np.ndarray) -> np.ndarray:
     """Five-point similarity transform, original BGR pixels, 112x112 output."""
     points = np.asarray(landmarks, dtype=np.float64).reshape(5, 2)
@@ -33,6 +67,17 @@ def align_face(image: np.ndarray, landmarks: np.ndarray) -> np.ndarray:
     return cv2.warpAffine(image, matrix, (112, 112), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
 
 
+def unit_face_embedding(value):
+    vector = np.asarray(value, dtype=np.float32)
+    if vector.shape != (512,) or not np.isfinite(vector).all():
+        return None
+    with np.errstate(over="ignore"):
+        norm = np.linalg.norm(vector)
+    if not np.isfinite(norm) or norm < 1e-8:
+        return None
+    return vector / norm
+
+
 def select_faces(image: np.ndarray, rows: np.ndarray, people: list[dict], config) -> dict:
     """Accept only unambiguous face-to-person assignments and original-pixel quality."""
     candidates = {person["track_key"]: [] for person in people}
@@ -42,6 +87,9 @@ def select_faces(image: np.ndarray, rows: np.ndarray, people: list[dict], config
             continue
         x1, y1, x2, y2 = row[:4]
         if x1 < 0 or y1 < 0 or x2 > width or y2 > height or min(x2-x1, y2-y1) < config.face_min_size:
+            continue
+        landmarks = row[5:].reshape(5, 2)
+        if np.any(landmarks < [x1, y1]) or np.any(landmarks > [x2, y2]):
             continue
         center = np.array([(x1+x2)/2, (y1+y2)/2])
         owners = []
@@ -56,7 +104,7 @@ def select_faces(image: np.ndarray, rows: np.ndarray, people: list[dict], config
         if sharpness < config.face_min_sharpness:
             continue
         try:
-            aligned = align_face(image, row[5:].reshape(5, 2))
+            aligned = align_face(image, landmarks)
         except (ValueError, np.linalg.LinAlgError):
             continue
         candidates[owners[0]].append({"aligned": aligned, "detection_score": float(row[4]),
@@ -92,15 +140,25 @@ class FaceSampler:
             if item is None:
                 state["rejections"]["no_unambiguous_quality_face"] += 1
                 continue
-            vector = np.asarray(item["embedding"], dtype=np.float32)
-            if vector.shape != (512,) or not np.isfinite(vector).all() or np.linalg.norm(vector) < 1e-8:
+            vector = unit_face_embedding(item["embedding"])
+            if vector is None:
                 state["rejections"]["invalid_embedding"] += 1
                 continue
-            vector = normalize(vector)
-            if state["samples"] and float(vector @ normalize(np.sum([s["embedding"] for s in state["samples"]], axis=0))) < self.config.face_consistency_threshold:
+            if any(float(vector @ sample["embedding"]) < self.config.face_consistency_threshold
+                   for sample in state["samples"]):
                 state["rejections"]["inconsistent_face"] += 1
                 continue
-            state["samples"].append({**item, "embedding": vector})
+            sample = {**item, "embedding": vector}
+            aligned = sample.pop("aligned", None)
+            if self.config.face_save_crops and aligned is not None:
+                best = state.get("best_crop")
+                if best is None or item["sharpness"] > best["sharpness"]:
+                    state["best_crop"] = {"image": aligned, "sharpness": item["sharpness"],
+                                          "time_seconds": round(timestamp, 6)}
+            state["samples"].append(sample)
+
+    def best_crop(self, key: str):
+        return self.states.get(key, {}).get("best_crop")
 
     def summary(self, key: str) -> dict:
         state = self.states.get(key, {"samples": [], "attempts": 0, "rejections": {}})

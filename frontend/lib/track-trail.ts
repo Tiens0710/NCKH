@@ -20,3 +20,15 @@ export function trackTrail(camera: DemoCamera, id: number, now: number, windowSe
   finish();
   return output;
 }
+
+
+/** Match playback to the inference cadence even when the video has more frames. */
+export function replayFrame(camera: DemoCamera, seconds: number) {
+  const { frames } = camera;
+  const interval = frames.length > 1 ? frames[1].time_seconds - frames[0].time_seconds : 1 / Math.max(1, camera.fps);
+  const maxAge = Math.min(.6, 1.5 * Math.max(0, interval));
+  for (let index = frames.length - 1; index >= 0; index--) {
+    const frame = frames[index];
+    if (frame.time_seconds <= seconds + 1e-6) return seconds - frame.time_seconds <= maxAge ? frame : undefined;
+  }
+}

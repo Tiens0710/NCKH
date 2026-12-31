@@ -17,9 +17,10 @@ async function api(path: string, init?: RequestInit) {
   return data;
 }
 
-export function LiveDemoUpload() {
+export function LiveDemoUpload({ onView }: { onView?: (access: Access) => Promise<void> } = {}) {
   const [files, setFiles] = useState<File[]>([]);
   const [cameraFields, setCameraFields] = useState<CameraFields[]>([]);
+  const [sameStart, setSameStart] = useState(false);
   const [consent, setConsent] = useState(false);
   const [access, setAccess] = useState<Access | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -27,7 +28,7 @@ export function LiveDemoUpload() {
   const [busy, setBusy] = useState(false);
   const [upload, setUpload] = useState("");
   const [error, setError] = useState("");
-  const [mode, setMode] = useState<"sample" | "upload" | "rtsp">("sample");
+  const [mode, setMode] = useState<"sample" | "upload" | "rtsp">(onView ? "upload" : "sample");
   const [sampleId, setSampleId] = useState<string>(DEMO_SAMPLES[0].id);
   const [startedId, setStartedId] = useState<string | null>(null);
   const [showPrevious, setShowPrevious] = useState(false);
@@ -86,7 +87,7 @@ export function LiveDemoUpload() {
     const submittedFiles = files.map((file, index) => {
       const fields = cameraFields[index];
       return { name: file.name, size: file.size, type: file.type, camera_name: fields.name,
-        ...(fields.offset.trim() ? { timeline_start_seconds: Number(fields.offset) } : {}),
+        ...(sameStart ? { timeline_start_seconds: 0 } : fields.offset.trim() ? { timeline_start_seconds: Number(fields.offset) } : {}),
         ...(fields.lat.trim() || fields.lng.trim() ? { location: { lat: Number(fields.lat), lng: Number(fields.lng) } } : {}) };
     });
     if (cameraFields.some(fields => !fields.name.trim() || (!!fields.lat.trim() !== !!fields.lng.trim())) ||
@@ -166,17 +167,21 @@ export function LiveDemoUpload() {
   }
   const processing = status?.status === "queued" || status?.status === "processing";
   const currentJob = startedId === access?.id;
-  const visibleStatus = status && (currentJob || processing || showPrevious || status.status === "uploading");
+  const visibleStatus = status && (currentJob || processing || showPrevious || status.status === "uploading" || status.status === "failed");
   const visibleResult = status?.result && (currentJob || showPrevious);
-  return <section className="pd-upload" id="upload-videos" aria-labelledby="upload-title">
-    <div className="pd-upload-heading"><h2 id="upload-title">Không gian AI</h2>
-      <span className={`pd-worker-badge ${online ? "is-online" : ""}`} role="status">{online === null ? "Đang kết nối…" : online ? "● GPU sẵn sàng" : "○ GPU ngoại tuyến"}</span></div>
-    <details className="pd-input-panel" open={!visibleResult}><summary>Video đầu vào <span>Chọn nguồn & chạy AI</span></summary>
-    <div className="pd-input-tabs" role="group" aria-label="Nguồn video">
+  async function viewOnMonitor() {
+    if (!onView || !access) return;
+    try { await onView(access); } catch (failure) { setError((failure as Error).message); }
+  }
+  return <section className="pd-upload" id="upload-videos" aria-labelledby={onView ? "clip-analysis-title" : "upload-title"}>
+    {!onView ? <div className="pd-upload-heading"><h2 id="upload-title">Không gian AI</h2>
+      <span className={`pd-worker-badge ${online ? "is-online" : ""}`} role="status">{online === null ? "Đang kết nối…" : online ? "● GPU sẵn sàng" : "○ GPU ngoại tuyến"}</span></div> : null}
+    <details className="pd-input-panel" open={!!onView || !visibleResult}><summary>Video đầu vào <span>Chọn nguồn & chạy AI</span></summary>
+    {!onView ? <div className="pd-input-tabs" role="group" aria-label="Nguồn video">
       <button aria-pressed={mode === "sample"} disabled={busy || processing} onClick={() => { setMode("sample"); setStartedId(null); setShowPrevious(false); }}>Video mẫu</button>
       <button aria-pressed={mode === "upload"} disabled={busy || processing} onClick={() => { setMode("upload"); setStartedId(null); setShowPrevious(false); }}>Tải lên</button>
-      <button aria-pressed={mode === "rtsp"} disabled={busy || processing} onClick={() => setMode("rtsp")}>Camera RTSP</button>
-    </div>
+      {!onView ? <button aria-pressed={mode === "rtsp"} disabled={busy || processing} onClick={() => setMode("rtsp")}>Camera RTSP</button> : null}
+    </div> : null}
     {mode === "sample" ? <div className="pd-sample-inputs">
       <label className="pd-dataset-label">Bộ video<select name="sample" value={sampleId} disabled={busy || processing} onChange={event => { setSampleId(event.target.value); setStartedId(null); setShowPrevious(false); }}>
         <optgroup label="Camera thật · i.c.sens">{DEMO_SAMPLES.filter(item => !item.simulation).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</optgroup>
@@ -199,19 +204,23 @@ export function LiveDemoUpload() {
       <label className="pd-file-label">Mở phiên camera<input type="file" accept="application/json,.json" disabled={busy || processing}
         onChange={event => { void openCameraJob(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>
     </div> : <>
-    <p>2–3 video · tối đa 48 MB/video · xử lý 30 giây đầu.</p>
+    <p>Chọn 2–3 video, tối đa 48 MB mỗi file. AI xử lý 30 giây đầu.</p>
     <label className="pd-file-label">Chọn video camera
       <input type="file" multiple accept=".mp4,.mov,.avi,.mkv,.webm" disabled={busy || processing}
         onChange={event => { const selected = Array.from(event.target.files ?? []); setFiles(selected);
           setCameraFields(selected.map((_, index) => ({ name: `Camera ${index + 1}`, offset: "", lat: "", lng: "" })));
           setError(""); setStartedId(null); setShowPrevious(false); }} /></label>
     {files.length ? <ol>{files.map((file, index) => <li key={`${index}-${file.name}`}>Camera {index + 1}: {file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB</li>)}</ol> : null}
-    {files.length ? <details className="pd-source-notice"><summary>Tên, thời gian & vị trí camera</summary>
+    {onView && files.length > 1 ? <label className="pd-consent">
+      <input type="checkbox" checked={sameStart} disabled={busy || processing} onChange={event => setSameStart(event.target.checked)} />
+      Các clip bắt đầu cùng lúc
+    </label> : null}
+    {files.length ? <details className="pd-source-notice"><summary>Tùy chọn camera</summary>
       <p>Mốc bắt đầu tính bằng giây từ cùng một thời điểm ghi hình. Nếu không biết, để trống: hệ thống không suy ra thứ tự di chuyển. Tọa độ là vị trí camera, không phải GPS của người.</p>
       {files.map((file, index) => <fieldset key={`${index}-${file.name}`} className="pd-camera-fields"><legend>{file.name}</legend>
         {([['name', 'Tên camera'], ['offset', 'Mốc bắt đầu (giây)'], ['lat', 'Vĩ độ'], ['lng', 'Kinh độ']] as const).map(([field, label]) =>
           <label key={field}>{label}<input type={field === 'name' ? 'text' : 'number'} step={field === 'name' ? undefined : 'any'}
-            maxLength={field === 'name' ? 120 : undefined} disabled={busy || processing} value={cameraFields[index]?.[field] ?? ''}
+            maxLength={field === 'name' ? 120 : undefined} disabled={busy || processing || (field === "offset" && sameStart)} value={cameraFields[index]?.[field] ?? ''}
             onChange={event => setCameraFields(rows => rows.map((row, position) => position === index ? { ...row, [field]: event.target.value } : row))} /></label>)}
       </fieldset>)}
     </details> : null}
@@ -222,10 +231,12 @@ export function LiveDemoUpload() {
     {mode !== "rtsp" ? <button className="pd-primary" onClick={mode === "sample" ? startSample : start} disabled={busy || processing || (mode === "upload" && (!consent || files.length < 2 || files.length > 3)) || online !== true}>
       {busy ? upload || "Đang gửi…" : processing ? "Đang xử lý…" : "Chạy AI"}</button>
       : null}
-    {online === false ? <p className="pd-inline-note">Bật worker Kaggle để chạy AI. Video gốc vẫn xem được.</p> : null}
+    {online === false ? <p className="pd-inline-note">Worker Kaggle đang ngoại tuyến. Bật worker để chạy AI.</p>
+      : onView && !busy && !processing && mode === "upload" && files.length >= 2 && files.length <= 3 && !consent
+        ? <p className="pd-inline-note">Tích ô đồng ý để gửi video.</p> : null}
     </details>
     {error ? <p role="alert" className="pd-upload-error">{error}</p> : null}
-    {status?.status === "completed" && !currentJob && !showPrevious ? <div className="pd-previous"><span>Kết quả gần nhất</span><button onClick={() => setShowPrevious(true)}>Xem kết quả</button></div> : null}
+    {status?.status === "completed" && !currentJob && !showPrevious ? <div className="pd-previous"><span>Kết quả gần nhất</span><button onClick={() => onView ? void viewOnMonitor() : setShowPrevious(true)}>Xem kết quả</button></div> : null}
     {visibleStatus && status.status !== "completed" ? <div className="pd-job-status" aria-live="polite"><strong>{status.stage}</strong>
       <progress value={status.progress} max="1" aria-label="Tiến độ xử lý AI" />
       <span>{Math.round(status.progress * 100)}%</span>
@@ -234,7 +245,8 @@ export function LiveDemoUpload() {
       {!processing ? <button onClick={removeJob} disabled={busy}>Xóa lần chạy</button> : null}
       {!status.worker_online && processing ? <p>Worker mất kết nối. Trang sẽ tự kiểm tra lại; đừng gửi video trùng.</p> : null}
     </div> : null}
-    {visibleResult && status?.result ? <div className="pd-guest-result"><div className="pd-result-heading"><h3>Kết quả</h3><span>{currentJob ? "Đã xử lý" : "Lần chạy trước"}</span></div>
+    {onView && visibleResult ? <button className="pd-primary" onClick={() => void viewOnMonitor()}>Xem trên Giám sát</button> : null}
+    {!onView && visibleResult && status?.result ? <div className="pd-guest-result"><div className="pd-result-heading"><h3>Kết quả</h3><span>{currentJob ? "Đã xử lý" : "Lần chạy trước"}</span></div>
       {access ? <PersonSearchResults key={access.id} result={status.result} access={access} /> : null}
       <details className="pd-run-details"><summary>Chi tiết lần chạy</summary>
         <p>Mã: {access?.id} · {status.result.detector.name} · {status.result.detector.device}</p>

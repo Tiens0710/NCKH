@@ -1,16 +1,26 @@
 # Public demo: viewing + guest uploads
 
-Public page: https://frontend-peach-zeta-37.vercel.app/demo
+Public page: https://frontend-peach-zeta-37.vercel.app/workspace
 
-2026-10-28 application update: `/demo` redirects to `/workspace`. The web now provides
-private capability-scoped camera records, durable job history and manual evidence reviews.
-See `docs/WORKSPACE_GUIDE.md`. Existing guest job APIs and Kaggle worker protocol remain
-available. Precomputed MARS replay is explicitly labeled and never queues an AI job.
-Basic clothing search is local; unconfigured Gemini is not required for the main app.
+Use **Giám sát → Tải video lên** to submit a new job.
+When the job completes, choose **Xem trên Giám sát** to open the result.
+Precomputed replays are available separately in the trial area. Basic clothing
+search runs locally in the browser.
 
 ## Current web workflow
 
-### New public sources (replacing the unshipped EPFL proposal)
+The worker notebook uses the People checkpoint from MOT17 v7 (30 epochs), with
+confidence 0.50. To enable distant crops on a fixed camera, set
+`FAR_ROIS_BY_CAMERA` in the setup cell using the exact name supplied with
+that camera's job input and up to two normalized `[x1, y1, x2, y2]` regions.
+For example, the measured MOT17-02 scene used
+`{"MOT17-02": [[.19, .32, .52, .68], [.45, .32, .72, .63]]}`.
+Use that mapping for the original MOT17-02 view only. Choose separate regions
+for other views and leave the mapping empty until their framing is known.
+To serve jobs, start the setup, preflight and worker cells in the updated
+interactive Kaggle GPU session with `RUN_WEB_WORKER = True`.
+
+### Sample catalog and historical verification
 
 The public catalog now adds eight sets from two explicitly shareable non-commercial sources:
 
@@ -25,7 +35,7 @@ EPFL remains private under `artifacts/epfl-research-samples`, excluded from publ
 
 Live validation: job `f88659d4-45f9-4fe7-b34e-809c9f3b9617`, sample `icsens-0004`, was submitted from the public UI and processed by the restarted Kaggle worker. All three six-second result videos loaded with readyState 4 and no media error. Output reported 43 short tracklets and zero inter-camera candidate links; these are not 43 unique people and no identity accuracy is claimed. The non-overlap-only associator does not support overlapping simultaneous-camera Re-ID. This dataset deliberately exposes tracker fragmentation under challenging inputs rather than substituting precomputed perfect results.
 
-### UI behavior
+### Historical sample submission workflow
 
 `/demo` starts with raw-input selection, not the precomputed MARS viewer. Select a sample set and click **Chạy AI trên Kaggle**. Preview playback only plays raw video; it does not queue work. Every run creates a fresh job and the backend signs the allowlisted raw Storage objects for the existing Kaggle worker. No saved result JSON or annotated video is used as an input. Uploaded-user-video mode remains available.
 
@@ -50,12 +60,12 @@ The project owner must explicitly approve copying the existing Supabase server s
 
 1. Initial setup: run `scripts/configure_live_demo.py --credentials-file .cache/live-demo-credentials.json --deploy-env` with the workspace virtualenv, only after approval. Creates a private `multicam-demo` bucket and configures server-only `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `MULTICAM_WORKER_TOKEN` in the linked Vercel project. This initial setup has already been completed for the new demo project; do not rerun it blindly because environment names now exist. Never print values.
 2. Deploy the frontend to production.
-3. Generate/import `public_demo_worker.ipynb` using `notebooks/build_public_demo_worker.py`. Enable GPU + Internet. In Kaggle, add the secret `MULTICAM_WORKER_TOKEN` under **Add-ons → Secrets** and attach it to this notebook once. The worker cell reads it through Kaggle's `UserSecretsClient`, so subsequent starts need no token prompt and the value is not in notebook source or output. A local token copy is stored under ignored `.cache/multicam-worker-token`; it is not a Supabase admin key. Do not print or commit the secret.
+3. Generate/import `public_demo_worker.ipynb` using `notebooks/workers/build_public_demo_worker.py`. Enable GPU + Internet. In Kaggle, add the secret `MULTICAM_WORKER_TOKEN` under **Add-ons → Secrets** and attach it to this notebook once. The worker cell reads it through Kaggle's `UserSecretsClient`, so subsequent starts need no token prompt and the value is not in notebook source or output. A local token copy is stored under ignored `.cache/multicam-worker-token`; it is not a Supabase admin key. Do not print or commit the secret.
 4. Confirm the public page says Kaggle is online. Upload 2–3 short authorized videos, wait for completion, play annotated clips and download the job-specific JSON.
 
 ## Limits and privacy
 
-- 2–3 videos/job, 48 MiB each. Only first 30 seconds; normalized to ≤960px long side and ≤6 FPS. Detector uses every second normalized frame, i.e. at most 3 FPS.
+- 2–3 videos/job, 48 MiB each. The worker processes up to 30 seconds per clip at up to 10 FPS. The long edge is capped at 1280 px, or 1920 px when far-region crops are configured.
 - Twenty job creations/IP/day, thirty overall/day. Quotas reset at 00:00 UTC (07:00 Vietnam time), are durable and atomically reserved; failed uploads can consume a quota slot. Previously used slots are preserved when limits increase.
 
 ### Person search and focus
